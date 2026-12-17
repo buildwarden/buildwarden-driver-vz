@@ -6,9 +6,9 @@
 package main
 
 import (
+	"github.com/buildwarden/buildwarden-driver-vz/internal/vz"
 	"github.com/buildwarden/buildwarden/driver"
 	"github.com/buildwarden/buildwarden/driver/drivercmd"
-	"github.com/buildwarden/buildwarden-driver-vz/internal/vz"
 )
 
 func main() {

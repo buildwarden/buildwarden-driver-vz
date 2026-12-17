@@ -340,7 +340,7 @@ func buildDNSAnswer(name string, qtype uint16, rdata []byte) []byte {
 	var ans []byte
 	ans = append(ans, 0xc0, 0x0c) // name pointer
 	ans = append(ans, byte(qtype>>8), byte(qtype))
-	ans = append(ans, 0, 1) // class IN
+	ans = append(ans, 0, 1)        // class IN
 	ans = append(ans, 0, 0, 0, 60) // TTL 60s
 	ans = append(ans, byte(len(rdata)>>8), byte(len(rdata)))
 	ans = append(ans, rdata...)

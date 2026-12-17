@@ -29,8 +29,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/buildwarden/buildwarden/driver/buildlink"
 	"github.com/buildwarden/buildwarden-driver-vz/internal/vz"
+	"github.com/buildwarden/buildwarden/driver/buildlink"
 )
 
 // prepLink is the prep-time build link: always the default, whatever
@@ -474,7 +474,6 @@ func installScripts(diskPath string) error {
 	return nil
 }
 
-
 func waitForFile(ctx context.Context, path string, timeoutSec int) error {
 	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
 	for {
@@ -492,7 +491,6 @@ func waitForFile(ctx context.Context, path string, timeoutSec int) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 }
-
 
 func findModuleRoot() string {
 	dir, _ := os.Getwd()

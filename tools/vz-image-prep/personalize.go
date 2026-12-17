@@ -27,9 +27,9 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-	"github.com/buildwarden/buildwarden/driver/buildlink"
 	"github.com/buildwarden/buildwarden-driver-vz/internal/vz"
+	"github.com/buildwarden/buildwarden/driver/buildlink"
+	"golang.org/x/sys/unix"
 )
 
 // prepLink is the prep-time build link: always the default, whatever
@@ -127,26 +127,26 @@ func main() {
 	if startPhase <= 3 {
 		// Phase 3: Boot again with NAT to verify network works
 		logf("=== Phase 3: Verification boot ===")
-	logf("Booting macOS VM to verify en0 is active...")
+		logf("Booting macOS VM to verify en0 is active...")
 
-	vm2, err := vz.NewMacOSVM(vz.MacOSVMConfig{
-		CPUs:               4,
-		MemoryMB:           8192,
-		DiskImagePath:      diskPath,
-		AuxStoragePath:     filepath.Join(imgDir, "aux-storage"),
-		HardwareModelPath:  filepath.Join(imgDir, "hardware-model"),
-		MachineIDPath:      filepath.Join(imgDir, "machine-id"),
-		FileHandleSocketFD: -1,
-		AttachNAT:          true,
-	})
-	if err != nil {
-		logf("ERROR creating VM: %v", err)
-		os.Exit(1)
-	}
-	if err := vm2.Start(); err != nil {
-		logf("ERROR starting VM: %v", err)
-		os.Exit(1)
-	}
+		vm2, err := vz.NewMacOSVM(vz.MacOSVMConfig{
+			CPUs:               4,
+			MemoryMB:           8192,
+			DiskImagePath:      diskPath,
+			AuxStoragePath:     filepath.Join(imgDir, "aux-storage"),
+			HardwareModelPath:  filepath.Join(imgDir, "hardware-model"),
+			MachineIDPath:      filepath.Join(imgDir, "machine-id"),
+			FileHandleSocketFD: -1,
+			AttachNAT:          true,
+		})
+		if err != nil {
+			logf("ERROR creating VM: %v", err)
+			os.Exit(1)
+		}
+		if err := vm2.Start(); err != nil {
+			logf("ERROR starting VM: %v", err)
+			os.Exit(1)
+		}
 
 		logf("Waiting 90s for boot + network check...")
 		time.Sleep(90 * time.Second)

@@ -36,10 +36,10 @@ type VirtualNetwork struct {
 
 // NetworkSubnet defines the IP addressing for the isolated network.
 type NetworkSubnet struct {
-	RelayIP  net.IP
-	BuildIP  net.IP
-	Netmask  net.IPMask
-	Gateway  net.IP // = RelayIP (relay is the gateway for build VM)
+	RelayIP net.IP
+	BuildIP net.IP
+	Netmask net.IPMask
+	Gateway net.IP // = RelayIP (relay is the gateway for build VM)
 }
 
 // subnetOf is the addressing of a build link.
