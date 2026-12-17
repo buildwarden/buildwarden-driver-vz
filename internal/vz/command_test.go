@@ -13,8 +13,9 @@ import (
 	"github.com/buildwarden/buildwarden/driver/drivercmd"
 )
 
-// describe reports what warden's linked row for vz reported, and the
-// commands the driver serves: no setup, clean, attach or ext.
+// describe reports what warden's linked row for vz reported, but for the bug
+// address, which is this repository's issues, and the commands the driver
+// serves: no setup, clean, attach or ext.
 func TestCommandDescribes(t *testing.T) {
 	d, err := Command().Description()
 	if err != nil {
@@ -27,7 +28,8 @@ func TestCommandDescribes(t *testing.T) {
 	}
 	c := d.Capabilities
 	if d.Name != "vz" || d.Vendor != "buildwarden" || d.Version != Version ||
-		d.BugURL != BugURL || !c.VM || c.Shell || c.Keep != "stopped" || c.Exited ||
+		d.BugURL != "https://github.com/buildwarden/buildwarden-driver-vz/issues/new" ||
+		!c.VM || c.Shell || c.Keep != "stopped" || c.Exited ||
 		c.Containerfile != "ignore" || !slices.Equal(c.GuestOS, []string{"darwin"}) ||
 		!slices.Equal(c.ImageOS, []string{"macos"}) || c.DefaultImageOS != "macos" ||
 		len(c.RelayShapes) != 0 {

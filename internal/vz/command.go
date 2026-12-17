@@ -20,7 +20,7 @@ import (
 var Version = "dev"
 
 // BugURL is where the driver's defects are reported.
-const BugURL = "https://github.com/buildwarden/buildwarden/issues/new"
+const BugURL = "https://github.com/buildwarden/buildwarden-driver-vz/issues/new"
 
 // imageOS is the one guest the driver prepares an image for.
 const imageOS = "macos"
