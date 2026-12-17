@@ -61,6 +61,20 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make test
+      # make build off an Apple Silicon Mac builds nothing: the line of the
+      # guide's "Building from source" first on standard error (make's own
+      # "Error 2" line follows it), exit 2, and no dist/.
+      - name: make build refuses
+        run: |
+          set +e
+          make build 2>"$RUNNER_TEMP/stderr"
+          status=$?
+          set -e
+          want='warden-driver-vz builds only on an Apple Silicon Mac (cgo, Virtualization.framework); make test and make lint run on any host'
+          test "$status" -eq 2 || { echo "make build exited $status, want 2"; exit 1; }
+          test "$(head -n 1 "$RUNNER_TEMP/stderr")" = "$want" ||
+            { echo "standard error was:"; cat "$RUNNER_TEMP/stderr"; exit 1; }
+          test ! -e dist || { echo "make build made dist/"; exit 1; }
 
   # go.mod and go.sum are what go mod tidy leaves.
   tidy:
