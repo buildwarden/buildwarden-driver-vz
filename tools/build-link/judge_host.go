@@ -115,6 +115,20 @@ func driverSocket(s sock, holders []int, relays map[int]int, vzProcs []int) []st
 	return bad
 }
 
+// vmLimit: a build's log shows that macOS refused to start its VM because
+// as many macOS VMs as it runs at once (two) already ran: Virtualization.
+// framework's VZErrorVirtualMachineLimitExceeded, which the driver reports
+// with its domain and code. A case that needs the VM is then not run.
+func vmLimit(log string) bool {
+	return strings.Contains(log, "domain=VZErrorDomain code=6)")
+}
+
+// limitWhy is the reason a case is not run when macOS refused build's VM.
+func limitWhy(build, dir string) string {
+	return "macOS refused " + build + "'s VM, two macOS VMs running already " +
+		"(VZErrorDomain code 6): see " + dir
+}
+
 // procs is what `ps -A -ww -o pid=,ppid=,args=` shows of the builds: each
 // host relay's driver (its parent) and claim port, and the processes of
 // Virtualization.framework that run the VMs.

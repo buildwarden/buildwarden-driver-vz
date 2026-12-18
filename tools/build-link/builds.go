@@ -117,6 +117,16 @@ func (r *running) wait() int {
 	return r.code
 }
 
+// refused is whether macOS refused to start the build's VM for its limit of
+// macOS VMs (vmLimit).
+func (r *running) refused() bool {
+	if r == nil {
+		return false
+	}
+	b, _ := os.ReadFile(r.log)
+	return vmLimit(string(b))
+}
+
 // stop ends the build as Ctrl-C would and waits for it.
 func (r *running) stop() {
 	_ = r.c.Process.Signal(syscall.SIGINT)

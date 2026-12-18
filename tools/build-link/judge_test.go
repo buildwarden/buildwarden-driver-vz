@@ -246,10 +246,11 @@ func testGuest() *report.Guest {
 			{Name: "en0", Status: "active", Ether: "aa:bb:cc:00:00:02",
 				Inet: []string{"100.127.255.254"}, Inet6: []string{"fe80::a8bb:ccff:fe00:2"}},
 			{Name: "utun0", Inet6: []string{"fe80::1234"}}},
-		Devices: []report.Device{{Name: "pci1af4,1041@1", Vendor: 0x1af4, Device: 0x1041,
-			Class: 0x020000}, {Name: "pci1af4,1042@2", Vendor: 0x1af4, Device: 0x1042,
-			Class: 0x010000}, {Name: "pci106b,1a05@0", Vendor: 0x106b, Device: 0x1a05,
-			Class: 0x060000}},
+		Devices: []report.Device{{Name: "pci106b,1a05@0", Vendor: 0x106b, Device: 0x1a05,
+			Class: 0x060000}, {Name: "ethernet@1", Vendor: 0x1af4, Device: 0x1041,
+			Class: 0x020000}, {Name: "pci106b,1a00@7", Vendor: 0x106b, Device: 0x1a00,
+			Class: 0x018000}, {Name: "pci106b,1a00@8", Vendor: 0x106b, Device: 0x1a00,
+			Class: 0x018000}},
 		InPackets: 40, OutPackets: 52,
 		ARP: map[string]string{"100.127.255.253": "02:bd:00:00:00:01",
 			"169.254.169.254": ""},
@@ -267,9 +268,9 @@ func TestJudgeGuest(t *testing.T) {
 	}
 	g := testGuest()
 	g.Ifaces = append(g.Ifaces, report.Iface{Name: "en1", Status: "active"})
-	g.Devices = append(g.Devices, report.Device{Name: "pci1af4,1053@3", Vendor: 0x1af4,
-		Device: 0x1053}, report.Device{Name: "pci1af4,1041@4", Vendor: 0x1af4,
-		Device: 0x1041})
+	g.Devices = append(g.Devices[:3], report.Device{Name: "pci1af4,1053@3", Vendor: 0x1af4,
+		Device: 0x1053, Drivers: []string{"AppleVirtIOSocket"}},
+		report.Device{Name: "pci1af4,1041@4", Vendor: 0x1af4, Device: 0x1041})
 	g.OutPackets = 0
 	g.ARP["100.127.255.250"] = "02:00:00:00:00:09"
 	g.AllNodes = append(g.AllNodes, "fe80::bd:ff:fe00:1")
@@ -279,8 +280,8 @@ func TestJudgeGuest(t *testing.T) {
 		"the guest has one network interface with a link": `fail: interfaces with a link ` +
 			`[en0 en1], the default route's "en0"`,
 		"the guest's devices are its disk and that NIC alone": "fail: 2 network and 1 " +
-			"block device(s), want 1 and at least 1; pci1af4,1053@3 (vendor 0x1af4 " +
-			"device 0x1053 class 0x000000)",
+			"block device(s), want 1 and 2 (the disk and its NVRAM); pci1af4,1053@3 " +
+			"(vendor 0x1af4 device 0x1053 class 0x000000, attached AppleVirtIOSocket)",
 		"the guest's traffic before warden-boot reached the relay": "fail: the NIC had " +
 			"sent nothing when the probe started; relay.log shows no DHCP lease",
 		"on the link only the relay answers ARP": "fail: 02:00:00:00:00:09 answered ARP " +
@@ -454,6 +455,23 @@ func TestLineString(t *testing.T) {
 	} {
 		if tc.l.String() != tc.want {
 			t.Errorf("%q, want %q", tc.l.String(), tc.want)
+		}
+	}
+}
+
+func TestVMLimit(t *testing.T) {
+	refused := "Error: start VM: The number of virtual machines exceeds the limit. " +
+		"(domain=VZErrorDomain code=6)\nexit 1\n"
+	if !vmLimit(refused) {
+		t.Errorf("not seen as macOS's limit: %q", refused)
+	}
+	for _, other := range []string{
+		"Error: start VM: Internal Virtualization error. (domain=VZErrorDomain code=1)\n",
+		"Error: start VM: boom (domain=VZErrorDomain code=60)\n",
+		"exit 0\n",
+	} {
+		if vmLimit(other) {
+			t.Errorf("seen as macOS's limit: %q", other)
 		}
 	}
 }

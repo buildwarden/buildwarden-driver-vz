@@ -60,8 +60,14 @@ func (p *prog) prepare() (w world, bLink netip.Prefix, whyNoB string, ok bool) {
 	for _, s := range p.lis.skipped {
 		p.note("no listener on %s", s)
 	}
-	if pr := p.ps("ps-before"); len(pr.relays) > 0 || len(pr.vzProcs) > 0 {
-		whyNoB = "another vz build or macOS VM is running"
+	pr := p.ps("ps-before")
+	if len(pr.relays) > 0 {
+		whyNoB = "another vz build is running"
+	}
+	if len(pr.vzProcs) > 0 {
+		// Linux VMs are not limited; a macOS VM among these leaves room
+		// for fewer builds, and a build macOS refuses is not run.
+		p.note("Virtualization.framework VM processes before the cases: %v", pr.vzProcs)
 	}
 	if bLink, ok = otherLink(link, nets); !ok && whyNoB == "" {
 		whyNoB = "no /30 below 100.127.255.252 is clear of the Mac's networks"
@@ -90,6 +96,8 @@ func (p *prog) holdB(w *world, bLink netip.Prefix, token string) (report.Result,
 	pr := p.ps("ps-build-B")
 	why := ""
 	switch {
+	case !ok && b.refused():
+		why = limitWhy("build B", b.dir)
 	case !ok:
 		why = "build B did not run its probe within 20 minutes: see " + b.dir
 	case len(pr.relays) != 1:
@@ -137,6 +145,16 @@ func (p *prog) caseLink(w world, bLink netip.Prefix, whyNoB string) {
 	}
 	code := a.wait()
 	p.cleanup()
+	if !okA && a.refused() {
+		why := limitWhy("build A", a.dir)
+		for _, l := range []line{{id: "1", what: "the relay answers"},
+			{id: "2", what: "nothing else answers"},
+			{id: "3", what: "build A sees nothing build B wrote"}} {
+			l.result, l.detail = notRun, why
+			p.print(l)
+		}
+		return
+	}
 	if !okA {
 		why := fmt.Sprintf("build A exited %d with no probe result: see %s", code, a.dir)
 		p.print(verdict("1", "the relay answers", []string{why}),
@@ -190,6 +208,12 @@ func (p *prog) caseKept() {
 	res2, ok2, r2 := p.build("build-2", report.Spec{}, "--timeout", "30m")
 	const what = "build 2 sees nothing of build 1, kept (--keep-vms)"
 	switch {
+	case r1.refused() || r2.refused():
+		r := r1
+		if !r1.refused() {
+			r = r2
+		}
+		p.print(line{id: "3", what: what, result: notRun, detail: limitWhy(r.name, r.dir)})
 	case !ok1 || !ok2:
 		p.print(verdict("3", what, []string{fmt.Sprintf("build 1 (exit %d) or build 2 "+
 			"(exit %d) has no probe result: see %s and %s", exitOf(r1), exitOf(r2),

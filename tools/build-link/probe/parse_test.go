@@ -66,13 +66,18 @@ en0        1500  100.127.255.252 100.127.255.254       20     -      1200       
 
 func TestParseIoreg(t *testing.T) {
 	out := `+-o pci1af4,1041@5  <class IOPCIDevice, id 0x100000312, registered, matched>
-    {
-      "vendor-id" = <f41a0000>
-      "device-id" = <41100000>
-      "class-code" = <00000200>
-      "name" = <"pci1af4,1041">
-    }
-    
+  | {
+  |   "vendor-id" = <f41a0000>
+  |   "device-id" = <41100000>
+  |   "class-code" = <00000200>
+  |   "name" = <"pci1af4,1041">
+  | }
+  | 
+  +-o AppleVirtIONetwork  <class AppleVirtIONetwork, id 0x100000400, registered>
+      {
+        "vendor-id" = <ffff0000>
+      }
+      
 +-o pci106b,1a05@0  <class IOPCIDevice, id 0x100000300, registered>
     {
       "vendor-id" = <6b100000>
@@ -81,7 +86,8 @@ func TestParseIoreg(t *testing.T) {
     }
 `
 	want := []report.Device{
-		{Name: "pci1af4,1041@5", Vendor: 0x1af4, Device: 0x1041, Class: 0x020000},
+		{Name: "pci1af4,1041@5", Vendor: 0x1af4, Device: 0x1041, Class: 0x020000,
+			Drivers: []string{"AppleVirtIONetwork"}},
 		{Name: "pci106b,1a05@0", Vendor: 0x106b, Device: 0x1a05, Class: 0x060000},
 	}
 	if got := parseIoreg(out); !reflect.DeepEqual(got, want) {

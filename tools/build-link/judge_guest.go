@@ -8,14 +8,18 @@ import (
 	"github.com/buildwarden/buildwarden-driver-vz/tools/build-link/report"
 )
 
-// The virtio PCI IDs (vendor 0x1af4) of the two devices a build VM has: the
-// transitional and the modern ID of each.
-var (
-	virtioNet   = []uint16{0x1000, 0x1041}
-	virtioBlock = []uint16{0x1001, 0x1042}
-)
+// The PCI IDs of the devices a build VM is configured with: its NIC, a
+// virtio NIC (vendor 0x1af4, the transitional or the modern ID), and its
+// disk and its NVRAM (auxiliary storage), each a virtio block device that a
+// macOS guest of Virtualization.framework sees under Apple's own IDs
+// (vendor 0x106b, device 0x1a00), as QEMU's vmapple model of it has them.
+var virtioNet = []uint16{0x1000, 0x1041}
 
-const virtioVendor = 0x1af4
+const (
+	virtioVendor     = 0x1af4
+	appleVendor      = 0x106b
+	appleVirtioBlock = 0x1a00
+)
 
 // judgeGuest judges what the guest shows of itself: one interface with a
 // link, its devices, its traffic before warden-boot, its ARP table and the
@@ -56,18 +60,22 @@ func judgeDevices(g *report.Guest) []string {
 		switch {
 		case d.Vendor == virtioVendor && slices.Contains(virtioNet, d.Device):
 			nets++
-		case d.Vendor == virtioVendor && slices.Contains(virtioBlock, d.Device):
+		case d.Vendor == appleVendor && d.Device == appleVirtioBlock:
 			blocks++
 		case d.Vendor != virtioVendor && d.Class>>16 == 0x06:
 			// A bridge of the virtual platform's own.
 		default:
-			bad = append(bad, fmt.Sprintf("%s (vendor %#04x device %#04x class %#06x)",
-				d.Name, d.Vendor, d.Device, d.Class))
+			s := fmt.Sprintf("%s (vendor %#04x device %#04x class %#06x", d.Name,
+				d.Vendor, d.Device, d.Class)
+			if len(d.Drivers) > 0 {
+				s += ", attached " + strings.Join(d.Drivers, ", ")
+			}
+			bad = append(bad, s+")")
 		}
 	}
-	if nets != 1 || blocks < 1 {
+	if nets != 1 || blocks != 2 {
 		bad = append([]string{fmt.Sprintf("%d network and %d block device(s), want 1 and "+
-			"at least 1", nets, blocks)}, bad...)
+			"2 (the disk and its NVRAM)", nets, blocks)}, bad...)
 	}
 	return bad
 }

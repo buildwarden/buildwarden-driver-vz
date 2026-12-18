@@ -115,22 +115,32 @@ func parseNetstat(out string) (in, outp uint64, err error) {
 	return 0, 0, fmt.Errorf("no link row")
 }
 
-// parseIoreg reads `ioreg -r -c IOPCIDevice -l -w0 -d1`: each device's
+// parseIoreg reads `ioreg -r -c IOPCIDevice -l -w0 -d2`: each device's
 // name, vendor, device and class, read from its properties, which the I/O
-// registry keeps as little-endian data (<f41a0000>).
+// registry keeps as little-endian data (<f41a0000>), and the class of each
+// object the guest attached to it (its children: the drivers bound to it).
 func parseIoreg(out string) []report.Device {
 	var devs []report.Device
+	root, child := -1, false
 	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimLeft(line, " |")
-		if name, ok := strings.CutPrefix(t, "+-o "); ok {
-			name, _, _ = strings.Cut(name, "  <")
-			devs = append(devs, report.Device{Name: strings.TrimSpace(name)})
+		if i := strings.Index(line, "+-o "); i >= 0 {
+			name, rest, _ := strings.Cut(line[i+len("+-o "):], "  <")
+			if root < 0 {
+				root = i
+			}
+			if child = i > root; !child {
+				devs = append(devs, report.Device{Name: strings.TrimSpace(name)})
+			} else if len(devs) > 0 {
+				class, _, _ := strings.Cut(strings.TrimPrefix(rest, "class "), ",")
+				d := &devs[len(devs)-1]
+				d.Drivers = append(d.Drivers, class)
+			}
 			continue
 		}
-		if len(devs) == 0 {
+		if len(devs) == 0 || child {
 			continue
 		}
-		k, v, ok := strings.Cut(t, " = ")
+		k, v, ok := strings.Cut(strings.TrimLeft(line, " |"), " = ")
 		if !ok {
 			continue
 		}

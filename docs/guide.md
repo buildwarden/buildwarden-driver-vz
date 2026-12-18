@@ -343,8 +343,9 @@ output, and `results.txt`, which also names the Mac's and the guest's macOS
 versions and the image used. It exits 0 when no
 line fails and every case ran, 1 when one fails, and 2 when none fails but
 one did not run (a target it cannot reach here, such as build B when
-another macOS VM is running). Off an Apple Silicon Mac it builds nothing
-and says so, with exit 2:
+another vz build is running, or a build whose VM macOS refused because two
+macOS VMs run already; a Linux VM takes no room). Off an Apple Silicon Mac
+it builds nothing and says so, with exit 2:
 
 ```
 build-link runs only on an Apple Silicon Mac (vz builds); make test and make lint run on any host

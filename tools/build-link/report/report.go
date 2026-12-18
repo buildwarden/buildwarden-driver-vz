@@ -94,12 +94,14 @@ type Iface struct {
 	Inet6  []string `json:"inet6,omitempty"`
 }
 
-// Device is one PCI device as the guest's I/O registry shows it.
+// Device is one PCI device as the guest's I/O registry shows it; Drivers
+// are the classes of what the guest attached to it, which name what it is.
 type Device struct {
-	Name   string `json:"name"`
-	Vendor uint16 `json:"vendor"`
-	Device uint16 `json:"device"`
-	Class  uint32 `json:"class"`
+	Name    string   `json:"name"`
+	Vendor  uint16   `json:"vendor"`
+	Device  uint16   `json:"device"`
+	Class   uint32   `json:"class"`
+	Drivers []string `json:"drivers,omitempty"`
 }
 
 // Guest is what the guest itself shows.
