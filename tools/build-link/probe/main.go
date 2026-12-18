@@ -81,9 +81,9 @@ func markerPaths() map[string]string {
 	}
 	m := map[string]string{}
 	for _, d := range report.MarkerDirs {
-		name := filepath.Join(d, "buildlink-marker")
+		name := filepath.Join(d, report.MarkerFile)
 		if d == "~" {
-			m[name] = filepath.Join(home, "buildlink-marker")
+			m[name] = filepath.Join(home, report.MarkerFile)
 		} else {
 			m[name] = name
 		}

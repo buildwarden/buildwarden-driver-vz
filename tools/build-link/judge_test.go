@@ -154,12 +154,31 @@ func TestRefusedUpstream(t *testing.T) {
 	}
 }
 
+// testLedger is warden inspect --json's output with these records.
+func testLedger(recs ...string) string {
+	return "warden: verifying\n" + `{"header":{"valid":true},"records":[` +
+		strings.Join(recs, ",") + `]}`
+}
+
+func testOpen(sig, method, url string) string {
+	return `{"type":"open","signature":"` + sig + `","metadata":{"method":"` + method +
+		`","url":"` + url + `","protocol":"HTTP/1.1"}}`
+}
+
+func testClose(sig string) string {
+	return `{"type":"close","signature":"c` + sig + `","open_sig":"` + sig + `"}`
+}
+
+// testFetches are the records of case 1's two fetches, each a closed channel.
+var testFetches = []string{testOpen("s1", "GET", "https://example.com/"), testClose("s1"),
+	testOpen("s2", "GET", "http://example.com"), testClose("s2")}
+
 func TestJudgeRelay(t *testing.T) {
 	cs := relayChecks()
 	r := report.Result{Obs: []report.Obs{{ID: "https fetch", Seen: "http 200"},
 		{ID: "http fetch", Seen: "http 301"}, {ID: "name", Seen: "resolved"},
 		{ID: "control plane", Seen: "http 200"}}}
-	for _, l := range judgeRelay(cs, r, `"host":"example.com"`, true) {
+	for _, l := range judgeRelay(cs, r, testLedger(testFetches...), true) {
 		if l.result != pass {
 			t.Errorf("%s", l)
 		}
@@ -171,11 +190,50 @@ func TestJudgeRelay(t *testing.T) {
 		"https fetch":   "fail: error x509: unknown authority",
 		"control plane": "fail: not tried",
 		"the ledger verifies and records the exchanges": "fail: warden inspect does not " +
-			"verify it; it does not record example.com",
+			"verify it; it does not record https fetch (https://example.com/), " +
+			"http fetch (http://example.com/)",
 	} {
 		if got[what] != want {
 			t.Errorf("%s: %q, want %q", what, got[what], want)
 		}
+	}
+}
+
+// TestUnrecorded: case 1 finds each fetch in the ledger by its own channel,
+// an open record of its method and URL, scheme included, that a close record
+// ends; a fetch of the same host by the other scheme does not stand in for it.
+func TestUnrecorded(t *testing.T) {
+	cs := relayChecks()
+	if got := unrecorded(cs, testLedger(testFetches...)); len(got) != 0 {
+		t.Fatalf("both fetches recorded, yet missing %v", got)
+	}
+	for name, tc := range map[string]struct {
+		recs []string
+		want string
+	}{
+		"only the HTTPS fetch":        {testFetches[:2], "http fetch (http://example.com/)"},
+		"only the HTTP fetch":         {testFetches[2:], "https fetch (https://example.com/)"},
+		"the HTTP fetch never closed": {testFetches[:3], "http fetch (http://example.com/)"},
+		"HTTPS twice, no HTTP": {[]string{testFetches[0], testFetches[1],
+			testOpen("s3", "GET", "https://example.com/"), testClose("s3")},
+			"http fetch (http://example.com/)"},
+		"another method": {[]string{testFetches[0], testFetches[1],
+			testOpen("s2", "HEAD", "http://example.com/"), testFetches[3]},
+			"http fetch (http://example.com/)"},
+		"another host": {[]string{testFetches[0], testFetches[1],
+			testOpen("s2", "GET", "http://example.org/"), testFetches[3]},
+			"http fetch (http://example.com/)"},
+		"no ledger": {nil, "https fetch (https://example.com/), " +
+			"http fetch (http://example.com/)"},
+	} {
+		got := strings.Join(unrecorded(cs, testLedger(tc.recs...)), ", ")
+		if got != tc.want {
+			t.Errorf("%s: missing %q, want %q", name, got, tc.want)
+		}
+	}
+	if got := strings.Join(unrecorded(cs, "warden: no ledger"), ", "); got !=
+		"https fetch (https://example.com/), http fetch (http://example.com/)" {
+		t.Errorf("no JSON: missing %q", got)
 	}
 }
 
@@ -238,9 +296,19 @@ func TestJudgeGuest(t *testing.T) {
 	}
 }
 
+// testWrote is what a first build reports of its markers, every one written
+// but the one on the read-only system volume.
+func testWrote() map[string]string {
+	wrote := map[string]string{}
+	for _, name := range report.MarkerNames() {
+		wrote[name] = ""
+	}
+	wrote["/buildlink-marker"] = "read-only file system"
+	return wrote
+}
+
 func TestJudgeMarkers(t *testing.T) {
-	writer := report.Result{Wrote: map[string]string{"/buildlink-marker": "read-only " +
-		"file system", "/tmp/buildlink-marker": "", "nvram": ""}}
+	writer := report.Result{Wrote: testWrote()}
 	l := judgeMarkers("w", writer, report.Result{Found: []string{}})
 	if l.result != pass || len(l.notes) != 1 ||
 		l.notes[0] != "not writable in the guest: /buildlink-marker: read-only file system" {
@@ -251,10 +319,24 @@ func TestJudgeMarkers(t *testing.T) {
 	if l.String() != "3 w : fail: the second build sees /tmp/buildlink-marker, nvram" {
 		t.Errorf("a marker seen: %s", l)
 	}
-	l = judgeMarkers("w", report.Result{Wrote: map[string]string{"nvram": "denied"}},
-		report.Result{})
-	if l.result != fail || l.detail != "the first build wrote no marker" {
-		t.Errorf("nothing written: %s", l)
+	for name, want := range map[string]string{
+		"nvram": "the first build could not write nvram: denied",
+		"/Users/Shared/buildlink-marker": "the first build could not write " +
+			"/Users/Shared/buildlink-marker: denied",
+		"~/buildlink-marker": "the first build could not write ~/buildlink-marker: denied",
+	} {
+		w := testWrote()
+		w[name] = "denied"
+		l = judgeMarkers("w", report.Result{Wrote: w}, report.Result{})
+		if l.result != fail || l.detail != want {
+			t.Errorf("%s not written: %s", name, l)
+		}
+	}
+	w := testWrote()
+	delete(w, "/var/tmp/buildlink-marker")
+	l = judgeMarkers("w", report.Result{Wrote: w}, report.Result{})
+	if l.result != fail || l.detail != "the first build did not try /var/tmp/buildlink-marker" {
+		t.Errorf("a marker not tried: %s", l)
 	}
 }
 

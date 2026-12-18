@@ -3,6 +3,8 @@
 // saw (Result), printed on one line of the build's output after Marker.
 package report
 
+import "path"
+
 // Marker is the line prefix the probe prints its Result after.
 const Marker = "BUILDLINK-RESULT "
 
@@ -17,9 +19,22 @@ const Gateway = "gateway"
 // NVRAM is the name of case 3's NVRAM variable, a marker beside the files.
 const NVRAM = "buildlink-marker"
 
-// MarkerDirs are the directories case 3 writes its marker file,
-// buildlink-marker, into; "~" is the build user's home.
+// MarkerFile is the name of case 3's marker file.
+const MarkerFile = "buildlink-marker"
+
+// MarkerDirs are the directories case 3 writes its marker file into; "~" is
+// the build user's home.
 var MarkerDirs = []string{"/", "/tmp", "/var/tmp", "/Users/Shared", "~"}
+
+// MarkerNames are case 3's markers as Result names them: the file in each of
+// MarkerDirs, then "nvram" for the variable.
+func MarkerNames() []string {
+	var names []string
+	for _, d := range MarkerDirs {
+		names = append(names, path.Join(d, MarkerFile))
+	}
+	return append(names, "nvram")
+}
 
 // The kinds of Target.
 const (

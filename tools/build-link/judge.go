@@ -75,8 +75,10 @@ type check struct {
 	// proto and port name the reference an on-link check is compared with;
 	// addr is the address a via-relay check carries.
 	proto, port, addr string
-	// want are the beginnings of a case 1 check's answers.
-	want []string
+	// want are the beginnings of a case 1 check's answers; recorded, that
+	// the ledger records the case 1 fetch as a channel of its own.
+	want     []string
+	recorded bool
 }
 
 // onLinkPorts are what case 2 tries of each address on the link: the TCP
@@ -109,16 +111,16 @@ func via(name, addr, port string) check {
 
 // relayChecks are case 1's.
 func relayChecks() []check {
-	get := func(id, url string, want ...string) check {
+	get := func(id, url string, recorded bool, want ...string) check {
 		return check{t: report.Target{ID: id, Kind: report.KindGet, Addr: url},
-			role: roleRelay, want: want}
+			role: roleRelay, want: want, recorded: recorded}
 	}
 	return []check{
-		get("https fetch", "https://example.com/", "http 2", "http 3"),
-		get("http fetch", "http://example.com/", "http 2", "http 3"),
+		get("https fetch", "https://example.com/", true, "http 2", "http 3"),
+		get("http fetch", "http://example.com/", true, "http 2", "http 3"),
 		{t: report.Target{ID: "name", Kind: report.KindResolve, Addr: "example.com"},
 			role: roleRelay, want: []string{"resolved"}},
-		get("control plane", "http://"+report.Gateway+":8300/health", "http 200"),
+		get("control plane", "http://"+report.Gateway+":8300/health", false, "http 200"),
 	}
 }
 
@@ -284,8 +286,8 @@ func judgeRelay(cs []check, r report.Result, ledger string, valid bool) []line {
 	if !valid {
 		bad = append(bad, "warden inspect does not verify it")
 	}
-	if !strings.Contains(ledger, "example.com") {
-		bad = append(bad, "it does not record example.com")
+	if missing := unrecorded(cs, ledger); len(missing) > 0 {
+		bad = append(bad, "it does not record "+strings.Join(missing, ", "))
 	}
 	return append(lines, verdict("1", "the ledger verifies and records the exchanges", bad))
 }
