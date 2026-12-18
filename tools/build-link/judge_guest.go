@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
@@ -131,30 +130,21 @@ func judgeIPv6(g *report.Guest) []string {
 	return bad
 }
 
-// rootMarker is the marker on macOS's read-only system volume at "/": when
-// the guest cannot write it, it is listed under case 3's line, not failed.
-var rootMarker = path.Join("/", report.MarkerFile)
-
-// judgeMarkers judges case 3: the writing build wrote every marker but
-// rootMarker, and the looking build sees none of them.
+// judgeMarkers judges case 3: the writing build wrote every marker, and the
+// looking build sees none of them.
 func judgeMarkers(what string, writer, looker report.Result) line {
-	var bad, notes []string
+	var bad []string
 	for _, name := range report.MarkerNames() {
 		why, tried := writer.Wrote[name]
 		switch {
 		case !tried:
 			bad = append(bad, "the first build did not try "+name)
-		case why == "":
-		case name == rootMarker:
-			notes = append(notes, "not writable in the guest: "+name+": "+why)
-		default:
+		case why != "":
 			bad = append(bad, "the first build could not write "+name+": "+why)
 		}
 	}
 	if len(looker.Found) > 0 {
 		bad = append(bad, "the second build sees "+strings.Join(looker.Found, ", "))
 	}
-	l := verdict("3", what, bad)
-	l.notes = notes
-	return l
+	return verdict("3", what, bad)
 }

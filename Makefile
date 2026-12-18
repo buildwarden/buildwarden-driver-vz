@@ -72,8 +72,9 @@ driver-conformance:
 # dist/build-link and the probe it runs in each build's macOS guest, then the
 # cases, with dist/warden and the driver make build put there, as the user
 # builds run as (no sudo). BUILD_LINK_OUT is the evidence directory (default
-# dist/build-link/<UTC time>/). It exits 0 when every case ran and none
-# failed, 1 when one failed, 2 when none failed but one did not run.
+# a new build-link-<UTC time>-<random> in $TMPDIR, which it names). It exits
+# 0 when every case ran and none failed, 1 when one failed, 2 when none
+# failed but one did not run.
 ifeq ($(UNAME_S)/$(UNAME_M),Darwin/arm64)
 build-link:
 	@mkdir -p dist

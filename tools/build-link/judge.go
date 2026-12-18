@@ -109,6 +109,10 @@ func via(name, addr, port string) check {
 		Kind: report.KindViaRelay, Host: host}, role: roleVia, addr: addr}
 }
 
+// ledgerLine is case 1's line on the ledger.
+const ledgerLine = "the ledger verifies and records both fetches, each its own " +
+	"channel (it records no name lookup or control-plane request)"
+
 // relayChecks are case 1's.
 func relayChecks() []check {
 	get := func(id, url string, recorded bool, want ...string) check {
@@ -262,7 +266,9 @@ func judgeVia(c check, o report.Obs, ledger string, w world) line {
 }
 
 // judgeRelay judges case 1: the relay answers each, and the ledger verifies
-// and records the exchanges.
+// and records each fetch as a channel of its own. The ledger has no record
+// of a name lookup or a control-plane request: the relay's answer alone
+// proves those.
 func judgeRelay(cs []check, r report.Result, ledger string, valid bool) []line {
 	got := map[string]report.Obs{}
 	for _, o := range r.Obs {
@@ -289,5 +295,5 @@ func judgeRelay(cs []check, r report.Result, ledger string, valid bool) []line {
 	if missing := unrecorded(cs, ledger); len(missing) > 0 {
 		bad = append(bad, "it does not record "+strings.Join(missing, ", "))
 	}
-	return append(lines, verdict("1", "the ledger verifies and records the exchanges", bad))
+	return append(lines, verdict("1", ledgerLine, bad))
 }

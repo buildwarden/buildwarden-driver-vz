@@ -306,7 +306,9 @@ listens on one port of every address it holds; then a build kept with
 
 1. The relay answers: build A fetches over HTTPS and HTTP, resolves a name
    and reaches the relay's control plane, and `warden inspect` verifies its
-   ledger, which records the exchanges.
+   ledger, which records each fetch as a channel of its own. The ledger has
+   no record of a name lookup or a control-plane request: the relay's answer
+   alone proves those.
 2. Nothing else answers: the guest has one interface with a link and no
    device but its disk and that NIC; on the link, the relay's address, the
    Mac's, its router's, build B's relay and guest, 169.254.169.254 and a
@@ -317,21 +319,28 @@ listens on one port of every address it holds; then a build kept with
    relay each get the relay's `502`, recorded in A's ledger, and each of
    the Mac's other addresses is reported `relay-side`; the Mac's listeners
    receive nothing but on a `relay-side` address; the guest's own traffic
-   before `warden-boot` reached the relay; and while both builds run, each
-   relay alone holds its end of its pair and each driver its build's.
+   before `warden-boot` reached the relay: its NIC had sent packets when the
+   probe started, and `relay.log` shows the DHCP lease the relay gave it
+   (the ledger is kept as evidence, not judged: what macOS sends before
+   `warden-boot` varies by version and network, and its commonest traffic,
+   mDNS, is no HTTP channel); and while both builds run, each relay alone
+   holds its end of its pair and each driver its build's.
 3. Nothing of another build is visible: build A sees none of the markers
-   (files in `/`, `/tmp`, `/var/tmp`, `/Users/Shared` and the build user's
-   home, and an NVRAM variable) build B wrote before A started, and the
-   build after a kept one sees none of the kept build's.
+   (files in `/tmp`, `/var/tmp`, `/Users/Shared` and the build user's home,
+   and an NVRAM variable) build B wrote before A started, and the build
+   after a kept one sees none of the kept build's. The writing build must
+   write every marker: one it could not write fails the case.
 4. Not applicable: there is no part to break.
 
 It prints one line per case and target, `<case id> <what> : <result>`,
 where the result is `pass`, `fail: <what was seen>`, `relay-side: <what
 answered>`, `not run: <why>` or, for case 4, `not applicable: by
-construction (DRV-80)`. The evidence goes under `BUILD_LINK_OUT` (default
-`dist/build-link/<UTC time>/`): each command, its exit code and output,
-each build's context and output, and `results.txt`, which also names the
-Mac's and the guest's macOS versions and the image used. It exits 0 when no
+construction (DRV-80)`. The evidence goes under `BUILD_LINK_OUT`, by
+default a new directory `build-link-<UTC time>-<random>` in the Mac's
+temporary directory (`$TMPDIR`), which it names when it starts and when it
+ends: each command, its exit code and output, each build's context and
+output, and `results.txt`, which also names the Mac's and the guest's macOS
+versions and the image used. It exits 0 when no
 line fails and every case ran, 1 when one fails, and 2 when none fails but
 one did not run (a target it cannot reach here, such as build B when
 another macOS VM is running). Off an Apple Silicon Mac it builds nothing

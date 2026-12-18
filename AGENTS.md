@@ -83,7 +83,7 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
 7. The build link: `make build-link`, which needs no `sudo` and no other
    macOS VM running, exits 0: no line fails and every case ran, a
    `relay-side` line being neither (the guide's "The build link", DRV-83).
-   Its evidence directory is the step's.
+   Its evidence directory, which it names last, is the step's.
 
 ## Working here
 

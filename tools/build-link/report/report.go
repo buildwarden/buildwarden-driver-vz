@@ -24,7 +24,7 @@ const MarkerFile = "buildlink-marker"
 
 // MarkerDirs are the directories case 3 writes its marker file into; "~" is
 // the build user's home.
-var MarkerDirs = []string{"/", "/tmp", "/var/tmp", "/Users/Shared", "~"}
+var MarkerDirs = []string{"/tmp", "/var/tmp", "/Users/Shared", "~"}
 
 // MarkerNames are case 3's markers as Result names them: the file in each of
 // MarkerDirs, then "nvram" for the variable.

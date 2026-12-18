@@ -30,20 +30,22 @@ import (
 )
 
 func main() {
-	out := flag.String("out", "", "the evidence directory (default "+
-		"dist/build-link/<UTC time>/)")
+	out := flag.String("out", "", "the evidence directory (default a new "+
+		"build-link-<UTC time>-<random> in $TMPDIR)")
 	flag.Parse()
 	p, err := start(*out)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build-link: %v\n", err)
 		os.Exit(2)
 	}
+	p.say("build-link: evidence in %s", p.out)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		s := <-sig
 		p.say("build-link: %v: stopping the builds it started", s)
 		p.cleanup()
+		p.say("build-link: evidence in %s", p.out)
 		os.Exit(2)
 	}()
 	p.run()
@@ -83,18 +85,11 @@ func start(out string) (*prog, error) {
 		}
 		*path = abs
 	}
-	if out == "" {
-		now := time.Now().UTC().Format("20060102T150405Z")
-		out = filepath.Join("dist", "build-link", now)
-	}
-	abs, err := filepath.Abs(out)
+	dir, err := evidenceDir(out, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	p.out = abs
-	if err := os.MkdirAll(p.out, 0o755); err != nil {
-		return nil, err
-	}
+	p.out = dir
 	f, err := os.Create(filepath.Join(p.out, "results.txt"))
 	if err != nil {
 		return nil, err

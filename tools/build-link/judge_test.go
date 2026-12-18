@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -189,7 +190,7 @@ func TestJudgeRelay(t *testing.T) {
 	for what, want := range map[string]string{
 		"https fetch":   "fail: error x509: unknown authority",
 		"control plane": "fail: not tried",
-		"the ledger verifies and records the exchanges": "fail: warden inspect does not " +
+		ledgerLine: "fail: warden inspect does not " +
 			"verify it; it does not record https fetch (https://example.com/), " +
 			"http fetch (http://example.com/)",
 	} {
@@ -296,23 +297,25 @@ func TestJudgeGuest(t *testing.T) {
 	}
 }
 
-// testWrote is what a first build reports of its markers, every one written
-// but the one on the read-only system volume.
+// testWrote is what a first build reports of its markers, every one written.
 func testWrote() map[string]string {
 	wrote := map[string]string{}
 	for _, name := range report.MarkerNames() {
 		wrote[name] = ""
 	}
-	wrote["/buildlink-marker"] = "read-only file system"
 	return wrote
 }
 
 func TestJudgeMarkers(t *testing.T) {
 	writer := report.Result{Wrote: testWrote()}
 	l := judgeMarkers("w", writer, report.Result{Found: []string{}})
-	if l.result != pass || len(l.notes) != 1 ||
-		l.notes[0] != "not writable in the guest: /buildlink-marker: read-only file system" {
+	if l.result != pass || len(l.notes) != 0 {
 		t.Errorf("nothing seen: %s %v", l, l.notes)
+	}
+	want := []string{"/tmp/buildlink-marker", "/var/tmp/buildlink-marker",
+		"/Users/Shared/buildlink-marker", "~/buildlink-marker", "nvram"}
+	if got := report.MarkerNames(); !slices.Equal(got, want) {
+		t.Errorf("markers %v, want %v", got, want)
 	}
 	l = judgeMarkers("w", writer, report.Result{Found: []string{"/tmp/buildlink-marker",
 		"nvram"}})
@@ -321,6 +324,8 @@ func TestJudgeMarkers(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"nvram": "the first build could not write nvram: denied",
+		"/tmp/buildlink-marker": "the first build could not write " +
+			"/tmp/buildlink-marker: denied",
 		"/Users/Shared/buildlink-marker": "the first build could not write " +
 			"/Users/Shared/buildlink-marker: denied",
 		"~/buildlink-marker": "the first build could not write ~/buildlink-marker: denied",
