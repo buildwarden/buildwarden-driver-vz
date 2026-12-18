@@ -238,36 +238,8 @@ func TestUnrecorded(t *testing.T) {
 	}
 }
 
-// testPlatform is the virtual Mac's platform devices as macos-vz's first run
-// (guest macOS 27.2.1) showed them, beside the build's own.
-func testPlatform() []report.Device {
-	return []report.Device{
-		{Name: "pci106b,1a11@5", Vendor: 0x106b, Device: 0x1a11, Class: 0xff0000},
-		{Name: "pci106b,1a08@6", Vendor: 0x106b, Device: 0x1a08, Class: 0xff0000},
-		{Name: "pci106b,1a0d@9", Vendor: 0x106b, Device: 0x1a0d, Class: 0x078000},
-		{Name: "pci106b,1a0c@A", Vendor: 0x106b, Device: 0x1a0c, Class: 0xff0000},
-		{Name: "pci106b,1a01@B", Vendor: 0x106b, Device: 0x1a01, Class: 0x0c03fe,
-			Drivers: []string{"AppleUSBXHCI"}},
-	}
-}
-
-// testSnapshot is the snapshot the program is built with.
-func testSnapshot(t *testing.T) platformSnapshot {
-	t.Helper()
-	s, err := platform()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-// testGuest is a build VM as its probe reports it, sound.
-func testGuest() *report.Guest {
-	g := soundGuest()
-	g.Devices = append(g.Devices, testPlatform()...)
-	return g
-}
-
+// soundGuest is a build VM as its probe reports it, sound, with only the
+// devices the build configures: testGuest adds the platform's.
 func soundGuest() *report.Guest {
 	return &report.Guest{
 		Iface: "en0", Gateway: "100.127.255.253",
@@ -289,14 +261,17 @@ func soundGuest() *report.Guest {
 }
 
 func TestJudgeGuest(t *testing.T) {
+	forEachSnapshot(t, testJudgeGuest)
+}
+
+func testJudgeGuest(t *testing.T, snap platformSnapshot) {
 	const log = "netstack: DHCP ACK 100.127.255.254 to aa:bb:cc:00:00:02\n"
-	snap := testSnapshot(t)
-	for _, l := range judgeGuest(testGuest(), log, snap) {
+	for _, l := range judgeGuest(testGuest(snap), log, snap) {
 		if l.result != pass {
 			t.Errorf("a sound guest: %s", l)
 		}
 	}
-	g := testGuest()
+	g := soundGuest()
 	g.Ifaces = append(g.Ifaces, report.Iface{Name: "en1", Status: "active"})
 	g.Devices = append(g.Devices[:3], report.Device{Name: "pci1af4,1053@3", Vendor: 0x1af4,
 		Device: 0x1053, Drivers: []string{"AppleVirtIOSocket"}},
@@ -310,13 +285,9 @@ func TestJudgeGuest(t *testing.T) {
 		"the guest has one network interface with a link": `fail: interfaces with a link ` +
 			`[en0 en1], the default route's "en0"`,
 		devicesWhat: "fail: 2 network and 1 block device(s), want 1 and 2 (the disk and " +
-			"its NVRAM); not the build's and not in the platform snapshot of 2026-12-18 " +
-			"(guest ProductName: macOS ProductVersion: 27.2.1 BuildVersion: 26B131): " +
+			"its NVRAM); not the build's and not in " + snapshotText(snap) + ": " +
 			"pci1af4,1053@3 (vendor 0x1af4 device 0x1053 class 0x000000, attached " +
-			"AppleVirtIOSocket); in the platform snapshot of 2026-12-18 (guest " +
-			"ProductName: macOS ProductVersion: 27.2.1 BuildVersion: 26B131) but not " +
-			"shown: 106b:1a01 class 0c03fe; 106b:1a08 class ff0000; 106b:1a0c class " +
-			"ff0000; 106b:1a0d class 078000; 106b:1a11 class ff0000",
+			"AppleVirtIOSocket)" + notShown(snap, snap.Devices),
 		"the guest's traffic before warden-boot reached the relay": "fail: the NIC had " +
 			"sent nothing when the probe started; relay.log shows no DHCP lease",
 		"on the link only the relay answers ARP": "fail: 02:00:00:00:00:09 answered ARP " +

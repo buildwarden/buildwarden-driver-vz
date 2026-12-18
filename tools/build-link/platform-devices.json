@@ -4,23 +4,38 @@
   "devices": [
     {
       "id": "106b:1a01",
-      "class": "0c03fe"
+      "class": "0c03fe",
+      "attached": [
+        "AppleVirtIOPCITransport"
+      ]
     },
     {
       "id": "106b:1a08",
-      "class": "ff0000"
+      "class": "ff0000",
+      "attached": [
+        "AppleVirtIOPCITransport"
+      ]
     },
     {
       "id": "106b:1a0c",
-      "class": "ff0000"
+      "class": "ff0000",
+      "attached": [
+        "AppleVirtIOPCITransport"
+      ]
     },
     {
       "id": "106b:1a0d",
-      "class": "078000"
+      "class": "078000",
+      "attached": [
+        "AppleVirtIOPCITransport"
+      ]
     },
     {
       "id": "106b:1a11",
-      "class": "ff0000"
+      "class": "ff0000",
+      "attached": [
+        "AppleVirtIOPCITransport"
+      ]
     }
   ]
 }

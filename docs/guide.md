@@ -338,19 +338,20 @@ listens on one port of every address it holds; then a build kept with
    write every marker: one it could not write fails the case.
 4. Not applicable: there is no part to break.
 
-**The platform snapshot.** `tools/build-link/platform-devices.json` lists
-the virtual Mac's platform devices by PCI vendor and device ID, as of the
-date and the guest's macOS it names: on 2026-12-18, with macOS 27.2.1, five
-Apple devices (`106b:1a01`, `106b:1a08`, `106b:1a0c`, `106b:1a0d` and
-`106b:1a11`). Case 2 lists each under its line with what the guest attached
-to it. Any other device, an Apple one included, fails the line naming it,
-and so does a device of the snapshot the guest does not show; the line then
-says the snapshot no longer holds. Each run writes what its guest showed
-beside the build's own devices as `platform-devices.json` in its evidence.
-Updating the snapshot, as for a snapshot test, is copying that file over
-`tools/build-link/platform-devices.json`, in a change of its own, once each
-new device has been read, by what the guest attached to it, to be the
-platform's own and no channel to the Mac.
+**The platform snapshot.** `tools/build-link/platform-devices.json` is the
+one place the virtual Mac's platform devices are kept: it names the date it
+was taken and the guest's macOS, and lists each device by its PCI vendor and
+device ID, with its class and what the guest attached to it. Case 2 lists
+each under its line with what the guest attached to it. Any other device, an
+Apple one included, fails the line naming it, and so does a device of the
+snapshot the guest does not show; the line then says the snapshot no longer
+holds. Each run writes what its guest showed beside the build's own devices
+as `platform-devices.json` in its evidence. Updating the snapshot, as for a
+snapshot test, is copying that file over
+`tools/build-link/platform-devices.json`, and nothing else (the tests read
+the snapshot from it), in a change of its own, once each new device has
+been read, by what the guest attached to it, to be the platform's own and
+no channel to the Mac.
 
 It prints one line per case and target, `<case id> <what> : <result>`,
 where the result is `pass`, `fail: <what was seen>`, `relay-side: <what
