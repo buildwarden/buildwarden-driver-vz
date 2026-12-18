@@ -166,7 +166,7 @@ func (p *prog) caseLink(w world, bLink netip.Prefix, whyNoB string) {
 	p.note("guest: %s", resA.OS)
 	ledger, valid := p.inspect("inspect-build-A", a.output())
 	p.print(judgeRelay(relayChecks(), resA, ledger, valid)...)
-	p.print(judgeGuest(resA.Guest, relayLog(a))...)
+	p.print(judgeGuest(resA.Guest, relayLog(a), p.platform(resA))...)
 	p.print(judgeLink(linkChecks(w), resA, ledger, w)...)
 	p.print(judgeHits(p.lis.seen(), w))
 	const own = "each relay alone holds its end of its pair, each driver its build's"
@@ -179,6 +179,22 @@ func (p *prog) caseLink(w world, bLink netip.Prefix, whyNoB string) {
 	}
 	p.print(verdict("2", own, holders))
 	p.print(judgeMarkers("build A sees nothing build B wrote before it started", resB, resA))
+}
+
+// platform writes what build A's guest showed beside the devices the build
+// configures as platformFile in the evidence, the snapshot a change would
+// be updated to, and returns the snapshot the program was built with.
+func (p *prog) platform(res report.Result) platformSnapshot {
+	seen := snapshotOf(res.Guest, res.OS, time.Now())
+	if err := os.WriteFile(filepath.Join(p.out, platformFile), seen.marshal(),
+		0o644); err != nil {
+		p.note("%s not written: %v", platformFile, err)
+	}
+	snap, err := platform()
+	if err != nil {
+		p.print(verdict("2", "the platform snapshot", []string{err.Error()}))
+	}
+	return snap
 }
 
 // holders looks, while both builds run, at who holds each Unix socket.

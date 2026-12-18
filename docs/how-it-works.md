@@ -34,7 +34,8 @@ vz run (warden-driver-vz, one process per build):
         build's, which is the build VM's only device to the network
     the build VM: the build's clones of the disk and the NVRAM, the
         image's platform files (read only), that end; no shared directory,
-        NAT or other device (docs/guide.md, "The build link")
+        NAT or other device but the virtual Mac platform's own
+        (docs/guide.md, "The build link")
 
 vz reap <id> (warden clean, and warden after it kills a driver):
     no state file -> removed 0: run made nothing

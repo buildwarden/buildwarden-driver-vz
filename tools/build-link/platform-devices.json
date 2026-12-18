@@ -1,0 +1,26 @@
+{
+  "taken": "2026-12-18",
+  "guest": "ProductName: macOS ProductVersion: 27.2.1 BuildVersion: 26B131",
+  "devices": [
+    {
+      "id": "106b:1a01",
+      "class": "0c03fe"
+    },
+    {
+      "id": "106b:1a08",
+      "class": "ff0000"
+    },
+    {
+      "id": "106b:1a0c",
+      "class": "ff0000"
+    },
+    {
+      "id": "106b:1a0d",
+      "class": "078000"
+    },
+    {
+      "id": "106b:1a11",
+      "class": "ff0000"
+    }
+  ]
+}

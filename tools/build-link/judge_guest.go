@@ -21,18 +21,21 @@ const (
 	appleVirtioBlock = 0x1a00
 )
 
+// devicesWhat is case 2's device line, with why it is checked.
+const devicesWhat = "the guest's devices are its disk, its NVRAM, that NIC and the " +
+	"virtual Mac's platform devices, so it has no channel to the host but the NIC"
+
 // judgeGuest judges what the guest shows of itself: one interface with a
-// link, its devices, its traffic before warden-boot, its ARP table and the
-// IPv6 answers on its link.
-func judgeGuest(g *report.Guest, relayLog string) []line {
+// link, its devices against snap, its traffic before warden-boot, its ARP
+// table and the IPv6 answers on its link.
+func judgeGuest(g *report.Guest, relayLog string, snap platformSnapshot) []line {
 	if g == nil {
 		return []line{verdict("2", "the guest",
 			[]string{"the probe reported nothing of it"})}
 	}
 	return []line{
 		verdict("2", "the guest has one network interface with a link", judgeIfaces(g)),
-		verdict("2", "the guest's devices are its disk and that NIC alone",
-			judgeDevices(g)),
+		judgeDevices(g, snap),
 		judgeTraffic(g, relayLog),
 		verdict("2", "on the link only the relay answers ARP", judgeARP(g)),
 		verdict("2", "on the link no IPv6 answers but the guest's own", judgeIPv6(g)),
@@ -53,31 +56,71 @@ func judgeIfaces(g *report.Guest) []string {
 	return append(bad, g.Err...)
 }
 
-func judgeDevices(g *report.Guest) []string {
-	var bad []string
+// judgeDevices: the guest has one NIC, its disk and its NVRAM, bridges, and
+// exactly the platform devices of snap, matched by vendor and device ID, each
+// listed under the line with what the guest attached to it. Any other
+// device, an Apple one included, fails naming it, and so does one of snap the
+// guest does not show: the snapshot no longer holds, and the line says how
+// to update it.
+func judgeDevices(g *report.Guest, snap platformSnapshot) line {
+	var bad, other, notes []string
+	left := slices.Clone(snap.Devices)
 	nets, blocks := 0, 0
 	for _, d := range g.Devices {
+		net, block, ok := configured(d)
 		switch {
-		case d.Vendor == virtioVendor && slices.Contains(virtioNet, d.Device):
+		case net:
 			nets++
-		case d.Vendor == appleVendor && d.Device == appleVirtioBlock:
+		case block:
 			blocks++
-		case d.Vendor != virtioVendor && d.Class>>16 == 0x06:
-			// A bridge of the virtual platform's own.
+		case ok:
 		default:
-			s := fmt.Sprintf("%s (vendor %#04x device %#04x class %#06x", d.Name,
-				d.Vendor, d.Device, d.Class)
-			if len(d.Drivers) > 0 {
-				s += ", attached " + strings.Join(d.Drivers, ", ")
+			id := pciID(d)
+			i := slices.IndexFunc(left, func(p platformDevice) bool {
+				return p.ID == id
+			})
+			if i < 0 {
+				other = append(other, describe(d))
+				continue
 			}
-			bad = append(bad, s+")")
+			left = slices.Delete(left, i, i+1)
+			notes = append(notes, "platform device "+describe(d))
 		}
 	}
 	if nets != 1 || blocks != 2 {
-		bad = append([]string{fmt.Sprintf("%d network and %d block device(s), want 1 and "+
-			"2 (the disk and its NVRAM)", nets, blocks)}, bad...)
+		bad = append(bad, fmt.Sprintf("%d network and %d block device(s), want 1 and "+
+			"2 (the disk and its NVRAM)", nets, blocks))
 	}
-	return bad
+	of := fmt.Sprintf("the platform snapshot of %s (guest %s)", snap.Taken, snap.Guest)
+	if len(other) > 0 {
+		bad = append(bad, "not the build's and not in "+of+": "+strings.Join(other, "; "))
+	}
+	if len(left) > 0 {
+		var ids []string
+		for _, p := range left {
+			ids = append(ids, p.ID+" class "+p.Class)
+		}
+		bad = append(bad, "in "+of+" but not shown: "+strings.Join(ids, "; "))
+	}
+	if len(other) > 0 || len(left) > 0 {
+		notes = append(notes, "the snapshot no longer holds: if each device not in it is "+
+			"the virtual Mac's own and no channel to the host, copy "+platformFile+
+			" from this run's evidence over tools/build-link/"+platformFile+
+			" (docs/guide.md, \"The build link\")")
+	}
+	l := verdict("2", devicesWhat, bad)
+	l.notes = append([]string{"judged against " + of}, notes...)
+	return l
+}
+
+// describe names a device as the guest's I/O registry shows it.
+func describe(d report.Device) string {
+	s := fmt.Sprintf("%s (vendor %#04x device %#04x class %#06x", d.Name, d.Vendor,
+		d.Device, d.Class)
+	if len(d.Drivers) > 0 {
+		return s + ", attached " + strings.Join(d.Drivers, ", ") + ")"
+	}
+	return s + ", attached nothing)"
 }
 
 // judgeTraffic: the guest's own services sent traffic before warden-boot,

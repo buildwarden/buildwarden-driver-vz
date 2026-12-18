@@ -248,7 +248,10 @@ it makes, and removes at the build's teardown:
   Virtualization.framework;
 - the build VM, whose only network device is a virtio NIC on the build's
   end. It has no shared directory, NAT, socket (vsock), serial port,
-  console, entropy, balloon, graphics or input device;
+  console, entropy, balloon, graphics or input device. Beside the devices
+  the build configures, its guest shows the virtual Mac platform's own
+  (`VZMacPlatformConfiguration`), which no setting removes: case 2 below
+  checks them against a snapshot;
 - the relay: a copy of the host relay (`--mode host`) in the build's work
   directory, started for this build and stopped at its teardown, holding
   the other end;
@@ -309,8 +312,11 @@ listens on one port of every address it holds; then a build kept with
    ledger, which records each fetch as a channel of its own. The ledger has
    no record of a name lookup or a control-plane request: the relay's answer
    alone proves those.
-2. Nothing else answers: the guest has one interface with a link and no
-   device but its disk and that NIC; on the link, the relay's address, the
+2. Nothing else answers: the guest has one interface with a link, and its
+   devices are its disk, its NVRAM, that NIC, bridges and the virtual Mac's
+   platform devices of the snapshot (below), so it has no channel to the
+   Mac but the NIC: no shared directory, socket, serial port or console,
+   whose traffic would bypass the relay and the ledger; on the link, the relay's address, the
    Mac's, its router's, build B's relay and guest, 169.254.169.254 and a
    public address each answer exactly as 192.0.2.1, an address that exists
    nowhere, does, and over IPv6 nothing answers but the guest; through the
@@ -331,6 +337,20 @@ listens on one port of every address it holds; then a build kept with
    after a kept one sees none of the kept build's. The writing build must
    write every marker: one it could not write fails the case.
 4. Not applicable: there is no part to break.
+
+**The platform snapshot.** `tools/build-link/platform-devices.json` lists
+the virtual Mac's platform devices by PCI vendor and device ID, as of the
+date and the guest's macOS it names: on 2026-12-18, with macOS 27.2.1, five
+Apple devices (`106b:1a01`, `106b:1a08`, `106b:1a0c`, `106b:1a0d` and
+`106b:1a11`). Case 2 lists each under its line with what the guest attached
+to it. Any other device, an Apple one included, fails the line naming it,
+and so does a device of the snapshot the guest does not show; the line then
+says the snapshot no longer holds. Each run writes what its guest showed
+beside the build's own devices as `platform-devices.json` in its evidence.
+Updating the snapshot, as for a snapshot test, is copying that file over
+`tools/build-link/platform-devices.json`, in a change of its own, once each
+new device has been read, by what the guest attached to it, to be the
+platform's own and no channel to the Mac.
 
 It prints one line per case and target, `<case id> <what> : <result>`,
 where the result is `pass`, `fail: <what was seen>`, `relay-side: <what
