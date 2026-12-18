@@ -253,13 +253,16 @@ it makes, and removes at the build's teardown:
   (`VZMacPlatformConfiguration`), which no setting removes: case 2 below
   checks them against a snapshot. One of them is a virtio socket the
   platform brings itself (the guest binds `AppleVirtIOSocket` to it). It is
-  no channel for the build: Virtualization.framework gives a process on the
-  Mac a VM's virtio socket only as a socket device the VM's configuration
+  no channel for the build: Virtualization.framework connects a guest's VM
+  socket to the Mac only through a socket device the VM's configuration
   lists (`VZVirtioSocketDeviceConfiguration`, which the guest shows as a
-  virtio device of its own, `1af4:1053`, and case 2 fails), and the build
-  lists none, so no process on the Mac, the driver and the relays included,
-  holds the other end of the platform's socket. Case 2 checks it from
-  inside the guest;
+  virtio device of its own, `1af4:1053`, and case 2 fails), on which a
+  process on the Mac then listens or connects, and the build lists none, so
+  no process on the Mac, the driver and the relays included, holds the
+  other end of the platform's socket. That rests on the build VM's
+  configuration, which a unit test pins with no socket device (in `make
+  test`); case 2 shows from inside the guest that the Mac refuses its
+  VM-socket connections on the ports it tries;
 - the relay: a copy of the host relay (`--mode host`) in the build's work
   directory, started for this build and stopped at its teardown, holding
   the other end;
@@ -324,9 +327,11 @@ listens on one port of every address it holds; then a build kept with
    devices are its disk, its NVRAM, that NIC, bridges and the virtual Mac's
    platform devices of the snapshot (below), so it has no channel to the
    Mac but the NIC: no shared directory, socket, serial port or console,
-   whose traffic would bypass the relay and the ledger; over the
-   platform's own virtio socket, the Mac (VM socket CID 2) accepts the
-   guest's connection on none of the TCP ports tried on the link; on the
+   whose traffic would bypass the relay and the ledger; VM-socket
+   connections from the guest to the Mac (CID 2) are refused on the ports
+   tried, the TCP ports tried on the link (a refusal, a reset or no answer;
+   a guest that cannot open a VM socket, or a port not tried, fails the
+   line, since the check did not run); on the
    link, the relay's address, the Mac's, its router's, build B's relay and
    guest, 169.254.169.254 and a public address each answer exactly as
    192.0.2.1, an address that exists nowhere, does, and over IPv6 nothing answers but the guest; through the

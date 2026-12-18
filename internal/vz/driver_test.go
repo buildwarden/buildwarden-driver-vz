@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +107,58 @@ func TestBuildVMConfig(t *testing.T) {
 	for clone, from := range map[string]string{disk: "disk.img", aux: "aux-storage"} {
 		if b, err := os.ReadFile(clone); err != nil || string(b) != from {
 			t.Errorf("%s is not a clone of the image's %s: %q, %v", clone, from, b, err)
+		}
+	}
+}
+
+// The build VM lists no socket device, so the virtual Mac platform's own
+// virtio socket (106b:1a0d in the guest) reaches no process on the Mac:
+// Virtualization.framework connects a guest's VM socket to the Mac only
+// through a socket device the VM's configuration lists
+// (VZVirtioSocketDeviceConfiguration), which a process on the Mac then
+// listens or connects on (docs/guide.md, "The build link"; q5). Pinned at
+// both ends: what the build can ask of the VM constructor has no field for
+// a socket device, and the constructor (vz_create_macos_vm) configures none.
+func TestBuildVMHasNoSocketDevice(t *testing.T) {
+	var fields []string
+	for f := range reflect.TypeFor[macOSVMConfig]().Fields() {
+		fields = append(fields, f.Name)
+	}
+	want := []string{"CPUs", "MemoryMB", "DiskImagePath", "AuxStoragePath",
+		"HardwareModelPath", "MachineIDPath", "SharedDirPath", "SharedDirTag",
+		"FileHandleSocketFD", "AttachNAT"}
+	if !slices.Equal(fields, want) {
+		t.Errorf("macOSVMConfig has the fields %v, want %v: a new one may add a "+
+			"device to the build VM; judge it against the build link's class, "+
+			"then update this test", fields, want)
+	}
+
+	src, err := os.ReadFile("vz_darwin_arm64.m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = "vz_result vz_create_macos_vm("
+	_, body, ok := strings.Cut(string(src), head)
+	if !ok {
+		t.Fatalf("vz_darwin_arm64.m has no %q", head)
+	}
+	body, _, ok = strings.Cut(body, "\n}\n")
+	if !ok {
+		t.Fatal("vz_create_macos_vm has no end")
+	}
+	// What the constructor does configure, so the test fails if it is moved
+	// rather than passing on a body it no longer reads.
+	for _, does := range []string{"config.storageDevices", "config.networkDevices",
+		"VZMacPlatformConfiguration"} {
+		if !strings.Contains(body, does) {
+			t.Fatalf("vz_create_macos_vm no longer sets %s: re-read what it configures", does)
+		}
+	}
+	for _, socket := range []string{"socketDevices", "VZVirtioSocketDevice",
+		"VZVirtioSocketListener"} {
+		if strings.Contains(body, socket) {
+			t.Errorf("vz_create_macos_vm names %s: the build VM must list no socket "+
+				"device (docs/guide.md, \"The build link\")", socket)
 		}
 	}
 }

@@ -123,10 +123,10 @@ func describe(d report.Device) string {
 	return s + ", attached nothing)"
 }
 
-// vsockWhat is case 2's line on the virtual Mac's own virtio socket
-// (106b:1a0d in the snapshot), with why it is checked.
-const vsockWhat = "the virtual Mac's own virtio socket reaches no process on the Mac, " +
-	"so it is no channel for the build"
+// vsockWhat is case 2's line on the guest's VM sockets, which the virtual
+// Mac's own virtio socket (106b:1a0d in the snapshot) carries: what it
+// shows, no more (q5).
+const vsockWhat = "VM-socket connections from the guest to the Mac are refused on the ports tried"
 
 // vsockTargets are what case 2 tries over the guest's VM sockets: the Mac
 // (CID 2) on each TCP port it tries of each address on the link.
@@ -141,32 +141,43 @@ func vsockTargets(listener int) []report.Target {
 	return ts
 }
 
-// judgeVsock: no VM-socket connection from the guest to the Mac is
-// accepted. Virtualization.framework gives a process on the Mac a VM's
-// virtio socket only as a socket device the VM's configuration lists, and
-// the build lists none (buildVMConfig), so nothing on the Mac holds the
-// other end of the platform's own socket; this is that, seen from the
-// guest. A guest that cannot open a VM socket, a refusal, a reset or no
-// answer pass; a connection, or anything else, fails.
+// judgeVsock: on every port tried, the guest's VM-socket connect to the
+// Mac ended with nothing accepted: refused, reset, or no answer within the
+// probe's wait. That the platform's own socket reaches no process on the Mac
+// rests on the build VM's configuration, which lists no socket device
+// (internal/vz's TestBuildVMHasNoSocketDevice); this line is what the guest
+// sees of it. A check that should run but cannot fails (q5): a guest that
+// cannot open a VM socket, a port never tried, a step of the probe's own
+// that failed, or a connect that ended any other way, each named.
 func judgeVsock(ts []report.Target, r report.Result) line {
 	got := map[string]report.Obs{}
 	for _, o := range r.Obs {
 		got[o.ID] = o
 	}
 	var bad, notes []string
+	if len(ts) == 0 {
+		bad = append(bad, "no port tried")
+	}
 	for _, t := range ts {
 		o, seen := got[t.ID]
-		switch {
-		case !seen:
+		if !seen {
 			bad = append(bad, t.ID+" not tried")
 			continue
-		case o.Seen == "connected":
-			bad = append(bad, t.ID+" accepted the guest's connection")
-		case o.Seen == "no VM socket", o.Seen == "refused", noAnswer(o.Seen):
-		default:
-			bad = append(bad, t.ID+": "+strings.TrimSpace(o.Seen+" "+o.Err))
 		}
-		notes = append(notes, t.ID+": "+strings.TrimSpace(o.Seen+" "+o.Err))
+		what := t.ID + ": " + strings.TrimSpace(o.Seen+" "+o.Err)
+		switch o.Seen {
+		case report.VsockRefused, report.VsockReset, report.VsockTimeout:
+		case report.VsockConnected:
+			bad = append(bad, t.ID+" accepted the guest's connection")
+		case report.VsockNoSocket:
+			bad = append(bad, fmt.Sprintf("%s not tried: the guest could not open "+
+				"a VM socket (%s)", t.ID, o.Err))
+		case report.VsockProbeError:
+			bad = append(bad, t.ID+" not tried: the probe failed at "+o.Err)
+		default:
+			bad = append(bad, what+", not a refusal")
+		}
+		notes = append(notes, what)
 	}
 	l := verdict("2", vsockWhat, bad)
 	l.notes = notes

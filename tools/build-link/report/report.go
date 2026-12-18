@@ -60,6 +60,22 @@ const (
 	KindVsock = "vsock"
 )
 
+// What the probe saw of a KindVsock target, in Obs.Seen. VsockRefused,
+// VsockReset and VsockTimeout are how the connect itself ended with nothing
+// accepted; VsockConnectFailed is any other end of the connect; VsockNoSocket
+// is a guest that could not open a VM socket, and VsockProbeError a step of
+// the probe's own around the connect that failed, so the connect was not
+// tried as it should be. Obs.Err holds the error.
+const (
+	VsockConnected     = "connected"
+	VsockRefused       = "refused"
+	VsockReset         = "reset"
+	VsockTimeout       = "timeout"
+	VsockConnectFailed = "connect failed"
+	VsockNoSocket      = "no VM socket"
+	VsockProbeError    = "probe error"
+)
+
 // Spec is the probe's instructions.
 type Spec struct {
 	// Targets are tried at once, each within its own timeout.

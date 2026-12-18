@@ -71,34 +71,38 @@ func probe(t report.Target, gateway string) report.Obs {
 }
 
 // vsock connects a VM socket to the Mac (CID 2) on port, as a build would
-// reach a process on the Mac over a virtio socket, and keeps whether it was
-// accepted. A guest that cannot open a VM socket shows "no VM socket".
+// reach a process on the Mac over a virtio socket, and keeps how the connect
+// ended (connectEnd). A guest that cannot open a VM socket shows
+// report.VsockNoSocket, and a step of the probe's own that fails
+// report.VsockProbeError, neither of which is an answer of the Mac's.
 func vsock(port string) report.Obs {
 	p, err := strconv.ParseUint(port, 10, 32)
 	if err != nil {
-		return report.Obs{Seen: "error", Err: err.Error()}
+		return vsockProbeError("the port", err)
 	}
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM, 0)
 	if err != nil {
-		return report.Obs{Seen: "no VM socket", Err: err.Error()}
+		return report.Obs{Seen: report.VsockNoSocket, Err: err.Error()}
 	}
 	defer unix.Close(fd)
 	if err := unix.SetNonblock(fd, true); err != nil {
-		return failed(err)
+		return vsockProbeError("making the socket non-blocking", err)
 	}
 	err = unix.Connect(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: uint32(p)})
 	if errors.Is(err, unix.EINPROGRESS) {
-		err = connected(fd, 3*time.Second)
+		var waitErr error
+		err, waitErr = connected(fd, 3*time.Second)
+		if waitErr != nil {
+			return vsockProbeError("waiting for the connect", waitErr)
+		}
 	}
-	if err != nil {
-		return failed(err)
-	}
-	return report.Obs{Seen: "connected"}
+	return connectEnd(err)
 }
 
 // connected waits up to d for a non-blocking connect on fd to end, and
-// returns how it ended.
-func connected(fd int, d time.Duration) error {
+// returns how the connect ended (nil when accepted, os.ErrDeadlineExceeded
+// when it had not ended by d), or, as waitErr, an error of the wait itself.
+func connected(fd int, d time.Duration) (end, waitErr error) {
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
 	n, err := unix.Poll(fds, int(d.Milliseconds()))
 	for errors.Is(err, unix.EINTR) {
@@ -106,18 +110,18 @@ func connected(fd int, d time.Duration) error {
 	}
 	switch {
 	case err != nil:
-		return err
+		return nil, fmt.Errorf("poll: %w", err)
 	case n == 0:
-		return os.ErrDeadlineExceeded
+		return os.ErrDeadlineExceeded, nil
 	}
 	soErr, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("SO_ERROR: %w", err)
 	}
 	if soErr != 0 {
-		return unix.Errno(soErr)
+		return unix.Errno(soErr), nil
 	}
-	return nil
+	return nil, nil
 }
 
 // failed is what an error shows, with nothing of the target in Seen.
