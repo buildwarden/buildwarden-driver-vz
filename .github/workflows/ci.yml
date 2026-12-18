@@ -75,6 +75,19 @@ jobs:
           test "$(head -n 1 "$RUNNER_TEMP/stderr")" = "$want" ||
             { echo "standard error was:"; cat "$RUNNER_TEMP/stderr"; exit 1; }
           test ! -e dist || { echo "make build made dist/"; exit 1; }
+      # make build-link off an Apple Silicon Mac the same: the line of the
+      # guide's "The build link", exit 2, and no dist/.
+      - name: make build-link refuses
+        run: |
+          set +e
+          make build-link 2>"$RUNNER_TEMP/stderr"
+          status=$?
+          set -e
+          want='build-link runs only on an Apple Silicon Mac (vz builds); make test and make lint run on any host'
+          test "$status" -eq 2 || { echo "make build-link exited $status, want 2"; exit 1; }
+          test "$(head -n 1 "$RUNNER_TEMP/stderr")" = "$want" ||
+            { echo "standard error was:"; cat "$RUNNER_TEMP/stderr"; exit 1; }
+          test ! -e dist || { echo "make build-link made dist/"; exit 1; }
 
   # go.mod and go.sum are what go mod tidy leaves.
   tidy:

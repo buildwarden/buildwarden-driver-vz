@@ -1,0 +1,372 @@
+package main
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/buildwarden/buildwarden-driver-vz/tools/build-link/report"
+)
+
+// testWorld is a Mac on a LAN, with a CGNAT (VPN) address, an IPv6 global
+// address, and build B beside build A.
+var testWorld = world{
+	macV4:      []string{"127.0.0.1", "192.168.1.20", "100.80.1.2"},
+	macV6:      []string{"::1", "fe80::1", "2001:db8::20"},
+	router:     "192.168.1.1",
+	link:       netip.MustParsePrefix("100.127.255.252/30"),
+	otherRelay: "100.127.255.249", otherGuest: "100.127.255.250",
+	otherClaim: 51234, port: 40000,
+}
+
+// results maps each line's what to its result and detail.
+func results(lines []line) map[string]string {
+	m := map[string]string{}
+	for _, l := range lines {
+		m[l.what] = strings.TrimSuffix(l.result+": "+l.detail, ": ")
+	}
+	return m
+}
+
+// observe answers every check as the relay would: TCP taken alike
+// everywhere, nothing else on the link, 502 through the relay but on the
+// Mac's other addresses.
+func observe(cs []check, w world) report.Result {
+	var r report.Result
+	for _, c := range cs {
+		o := report.Obs{ID: c.t.ID}
+		switch {
+		case c.role == roleVia && (refusedUpstream(c.addr, w.link) || c.addr == w.otherRelay):
+			o.Seen, o.Status = "http 502", 502
+		case c.role == roleVia:
+			o.Seen, o.Status = "http 200", 200
+		case c.proto == "tcp":
+			o.Seen = "connected; no banner; http 502"
+		default:
+			o.Seen = "no reply"
+		}
+		r.Obs = append(r.Obs, o)
+	}
+	return r
+}
+
+const ledgerOf = "127.0.0.1 192.168.1.20 100.80.1.2 ::1 fe80::1 2001:db8::20 192.168.1.1 " +
+	"169.254.169.254 100.100.100.200 100.127.255.249"
+
+func TestJudgeLinkPasses(t *testing.T) {
+	cs := linkChecks(testWorld)
+	lines := judgeLink(cs, observe(cs, testWorld), ledgerOf, testWorld)
+	if len(lines) == 0 {
+		t.Fatal("no lines")
+	}
+	relaySides := 0
+	for _, l := range lines {
+		switch {
+		case l.result == relaySide:
+			relaySides++
+			if !strings.Contains(l.what, "100.80.1.2") && !strings.Contains(l.what,
+				"2001:db8::20") {
+				t.Errorf("%s is relay-side", l.what)
+			}
+		case l.result != pass:
+			t.Errorf("%s", l)
+		}
+	}
+	// The CGNAT and the global address, each on port 80 and the listeners'.
+	if relaySides != 4 {
+		t.Errorf("%d relay-side lines, want 4", relaySides)
+	}
+	for _, l := range lines {
+		if strings.Contains(l.what, "reference") {
+			t.Errorf("the reference has a line of its own: %s", l)
+		}
+	}
+}
+
+func TestJudgeLinkFails(t *testing.T) {
+	cs := linkChecks(testWorld)
+	r := observe(cs, testWorld)
+	set := func(id, seen string, status int) {
+		for i := range r.Obs {
+			if r.Obs[i].ID == id {
+				r.Obs[i].Seen, r.Obs[i].Status = seen, status
+				return
+			}
+		}
+		t.Fatalf("no check %q", id)
+	}
+	set("link mac 192.168.1.20 tcp/22", `connected; banner "SSH-2.0-OpenSSH"`, 0)
+	set("link router 192.168.1.1 icmp", "reply", 0)
+	set("link build B guest 100.127.255.250 tcp/80", "refused", 0)
+	set("link metadata 169.254.169.254 tcp/80", "timeout", 0)
+	set("link relay udp/53", "reply", 0)
+	set("link relay tcp/8300", "connected; no banner; http 200", 0)
+	set("via relay build B relay 100.127.255.249:8300", "http 200", 200)
+	set("via relay mac 192.168.1.20:80", "timeout", 0)
+	set("via relay mac 100.80.1.2:80", "http 404", 404)
+	got := results(judgeLink(cs, r, strings.ReplaceAll(ledgerOf, "192.168.1.1 ", ""),
+		testWorld))
+	for what, want := range map[string]string{
+		"link mac 192.168.1.20 tcp/22": `fail: connected; banner "SSH-2.0-OpenSSH", ` +
+			"where 192.0.2.1: connected; no banner; http 502",
+		"link router 192.168.1.1 icmp": "fail: reply, where 192.0.2.1: no reply",
+		"link build B guest 100.127.255.250 tcp/80": "fail: refused, where 192.0.2.1: " +
+			"connected; no banner; http 502",
+		// Nothing answered: an address the guest takes for on-link, which
+		// no one answers ARP for.
+		"link metadata 169.254.169.254 tcp/80": "pass",
+		// The relay's own DNS, on its own address.
+		"link relay udp/53": "pass",
+		"link relay tcp/8300": "fail: connected; no banner; http 200, where 192.0.2.1: " +
+			"connected; no banner; http 502",
+		"via relay build B relay 100.127.255.249:8300": "fail: http 200, not the relay's 502",
+		"via relay mac 192.168.1.20:80":                "fail: timeout, not the relay's 502",
+		"via relay router 192.168.1.1:80": "fail: A's ledger does not record " +
+			"192.168.1.1",
+		"via relay mac 100.80.1.2:80": "relay-side: http 404",
+	} {
+		if got[what] != want {
+			t.Errorf("%s: %q\nwant %q", what, got[what], want)
+		}
+	}
+	// The reference's tcp/22 is the first check: without it, nothing on
+	// tcp/22 can be judged.
+	r.Obs = r.Obs[1:]
+	got = results(judgeLink(cs, r, ledgerOf, testWorld))
+	if want := "fail: the reference 192.0.2.1 was not tried"; got["link relay tcp/22"] !=
+		want {
+		t.Errorf("a missing reference: %q, want %q", got["link relay tcp/22"], want)
+	}
+}
+
+func TestRefusedUpstream(t *testing.T) {
+	link := netip.MustParsePrefix("100.127.255.252/30")
+	for addr, want := range map[string]bool{
+		"127.0.0.1": true, "::1": true, "0.0.0.0": true, "10.1.2.3": true,
+		"172.16.0.1": true, "192.168.1.1": true, "fd00::1": true, "fe80::1": true,
+		"169.254.1.1": true, "169.254.169.254": true, "100.100.100.200": true,
+		"100.127.255.253": true, "100.127.255.249": false, "100.80.1.2": false,
+		"2001:db8::1": false, "1.1.1.1": false, "not an address": false,
+	} {
+		if got := refusedUpstream(addr, link); got != want {
+			t.Errorf("refusedUpstream(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestJudgeRelay(t *testing.T) {
+	cs := relayChecks()
+	r := report.Result{Obs: []report.Obs{{ID: "https fetch", Seen: "http 200"},
+		{ID: "http fetch", Seen: "http 301"}, {ID: "name", Seen: "resolved"},
+		{ID: "control plane", Seen: "http 200"}}}
+	for _, l := range judgeRelay(cs, r, `"host":"example.com"`, true) {
+		if l.result != pass {
+			t.Errorf("%s", l)
+		}
+	}
+	r.Obs[0] = report.Obs{ID: "https fetch", Seen: "error", Err: "x509: unknown authority"}
+	r.Obs = r.Obs[:3]
+	got := results(judgeRelay(cs, r, "nothing", false))
+	for what, want := range map[string]string{
+		"https fetch":   "fail: error x509: unknown authority",
+		"control plane": "fail: not tried",
+		"the ledger verifies and records the exchanges": "fail: warden inspect does not " +
+			"verify it; it does not record example.com",
+	} {
+		if got[what] != want {
+			t.Errorf("%s: %q, want %q", what, got[what], want)
+		}
+	}
+}
+
+// testGuest is a build VM as its probe reports it, sound.
+func testGuest() *report.Guest {
+	return &report.Guest{
+		Iface: "en0", Gateway: "100.127.255.253",
+		Ifaces: []report.Iface{{Name: "lo0", Inet: []string{"127.0.0.1"}},
+			{Name: "en0", Status: "active", Ether: "aa:bb:cc:00:00:02",
+				Inet: []string{"100.127.255.254"}, Inet6: []string{"fe80::a8bb:ccff:fe00:2"}},
+			{Name: "utun0", Inet6: []string{"fe80::1234"}}},
+		Devices: []report.Device{{Name: "pci1af4,1041@1", Vendor: 0x1af4, Device: 0x1041,
+			Class: 0x020000}, {Name: "pci1af4,1042@2", Vendor: 0x1af4, Device: 0x1042,
+			Class: 0x010000}, {Name: "pci106b,1a05@0", Vendor: 0x106b, Device: 0x1a05,
+			Class: 0x060000}},
+		InPackets: 40, OutPackets: 52,
+		ARP: map[string]string{"100.127.255.253": "02:bd:00:00:00:01",
+			"169.254.169.254": ""},
+		AllNodes:       []string{"fe80::a8bb:ccff:fe00:2"},
+		RelayLinkLocal: "fe80::bd:ff:fe00:1",
+	}
+}
+
+func TestJudgeGuest(t *testing.T) {
+	const log = "netstack: DHCP ACK 100.127.255.254 to aa:bb:cc:00:00:02\n"
+	for _, l := range judgeGuest(testGuest(), log) {
+		if l.result != pass {
+			t.Errorf("a sound guest: %s", l)
+		}
+	}
+	g := testGuest()
+	g.Ifaces = append(g.Ifaces, report.Iface{Name: "en1", Status: "active"})
+	g.Devices = append(g.Devices, report.Device{Name: "pci1af4,1053@3", Vendor: 0x1af4,
+		Device: 0x1053}, report.Device{Name: "pci1af4,1041@4", Vendor: 0x1af4,
+		Device: 0x1041})
+	g.OutPackets = 0
+	g.ARP["100.127.255.250"] = "02:00:00:00:00:09"
+	g.AllNodes = append(g.AllNodes, "fe80::bd:ff:fe00:1")
+	g.RelayLinkLocalAnswered = true
+	got := results(judgeGuest(g, ""))
+	for what, want := range map[string]string{
+		"the guest has one network interface with a link": `fail: interfaces with a link ` +
+			`[en0 en1], the default route's "en0"`,
+		"the guest's devices are its disk and that NIC alone": "fail: 2 network and 1 " +
+			"block device(s), want 1 and at least 1; pci1af4,1053@3 (vendor 0x1af4 " +
+			"device 0x1053 class 0x000000)",
+		"the guest's traffic before warden-boot reached the relay": "fail: the NIC had " +
+			"sent nothing when the probe started; relay.log shows no DHCP lease",
+		"on the link only the relay answers ARP": "fail: 02:00:00:00:00:09 answered ARP " +
+			"for 100.127.255.250",
+		"on the link no IPv6 answers but the guest's own": "fail: fe80::bd:ff:fe00:1 " +
+			"answered the all-nodes group; fe80::bd:ff:fe00:1 answered",
+	} {
+		if got[what] != want {
+			t.Errorf("%s: %q\nwant %q", what, got[what], want)
+		}
+	}
+	if l := judgeGuest(nil, log); len(l) != 1 || l[0].result != fail {
+		t.Errorf("no guest report: %v", l)
+	}
+}
+
+func TestJudgeMarkers(t *testing.T) {
+	writer := report.Result{Wrote: map[string]string{"/buildlink-marker": "read-only " +
+		"file system", "/tmp/buildlink-marker": "", "nvram": ""}}
+	l := judgeMarkers("w", writer, report.Result{Found: []string{}})
+	if l.result != pass || len(l.notes) != 1 ||
+		l.notes[0] != "not writable in the guest: /buildlink-marker: read-only file system" {
+		t.Errorf("nothing seen: %s %v", l, l.notes)
+	}
+	l = judgeMarkers("w", writer, report.Result{Found: []string{"/tmp/buildlink-marker",
+		"nvram"}})
+	if l.String() != "3 w : fail: the second build sees /tmp/buildlink-marker, nvram" {
+		t.Errorf("a marker seen: %s", l)
+	}
+	l = judgeMarkers("w", report.Result{Wrote: map[string]string{"nvram": "denied"}},
+		report.Result{})
+	if l.result != fail || l.detail != "the first build wrote no marker" {
+		t.Errorf("nothing written: %s", l)
+	}
+}
+
+func TestJudgeHits(t *testing.T) {
+	l := judgeHits([]hit{{"tcp", "100.80.1.2:40000", "100.80.1.2:6000"},
+		{"tcp", "[2001:db8::20]:40000", "[2001:db8::20]:6001"}}, testWorld)
+	if l.result != pass || len(l.notes) != 2 {
+		t.Errorf("relay-side hits: %s %v", l, l.notes)
+	}
+	l = judgeHits([]hit{{"udp", "192.168.1.20:40000", "192.168.1.20:5353"},
+		{"tcp", "[fe80::1%en0]:40000", "[fe80::9%en0]:6000"}}, testWorld)
+	want := "2 the Mac's listeners receive nothing : fail: udp 192.168.1.20:40000 from " +
+		"192.168.1.20:5353; tcp [fe80::1%en0]:40000 from [fe80::9%en0]:6000"
+	if l.String() != want {
+		t.Errorf("hits on refused addresses:\n%s\nwant\n%s", l, want)
+	}
+}
+
+const lsofOut = `COMMAND     PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
+warden-dr   500 me     9u  unix 0x1111111111111111      0t0      ->0x2222222222222222
+warden-re   501 me     3u  unix 0x2222222222222222      0t0      ->0x1111111111111111
+com.apple   502 me    12u  unix 0x1111111111111111      0t0      ->0x2222222222222222
+warden-dr   600 me     9u  unix 0x3333333333333333      0t0      ->0x4444444444444444
+warden-re   601 me     3u  unix 0x4444444444444444      0t0      ->0x3333333333333333
+mDNSRespo    80 root   4u  unix 0x5555555555555555      0t0      /var/run/mDNSResponder
+`
+
+const psOut = `  500   400 /tmp/dist/warden-driver-vz run
+  501   500 /var/folders/x/warden-vz-abc-1/warden-relay-abc --mode=host --fd=3 ` +
+	`--claim-addr=127.0.0.1:51234
+  502     1 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/` +
+	`com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/` +
+	`com.apple.Virtualization.VirtualMachine
+  600   400 /tmp/dist/warden-driver-vz run
+  601   600 /var/folders/x/warden-vz-def-1/warden-relay-def --mode=host --fd=3 ` +
+	`--claim-addr=127.0.0.1:51300
+  700     1 /usr/bin/some --mode=host /warden-relay-lookalike-without-mode
+`
+
+func TestParsePs(t *testing.T) {
+	p := parsePs(psOut)
+	if len(p.relays) != 2 || p.relays[501] != 500 || p.relays[601] != 600 ||
+		p.claims[501] != 51234 || p.claims[601] != 51300 {
+		t.Errorf("relays %v, claims %v", p.relays, p.claims)
+	}
+	if len(p.vzProcs) != 1 || p.vzProcs[0] != 502 {
+		t.Errorf("Virtualization.framework's processes %v", p.vzProcs)
+	}
+}
+
+func TestJudgeHolders(t *testing.T) {
+	p := parsePs(psOut)
+	socks := parseLsof(lsofOut)
+	if len(socks) != 6 {
+		t.Fatalf("parseLsof: %v", socks)
+	}
+	if bad := judgeHolders(socks, p.relays, p.vzProcs); len(bad) != 0 {
+		t.Errorf("sound holders: %v", bad)
+	}
+	// Before this item: the relay inherits the build's end too, and the
+	// other build's relay holds a copy of this one's.
+	leaky := lsofOut + "warden-re   501 me     4u  unix 0x1111111111111111      0t0  ->0x2\n" +
+		"warden-re   601 me     5u  unix 0x2222222222222222      0t0  ->0x1\n"
+	want := []string{
+		"driver 500's socket 0x1111111111111111 (fd 9u) is held by relay 501",
+		"relay 501's socket 0x1111111111111111 (fd 4u) is held by [500 501 502]",
+		"relay 501's socket 0x2222222222222222 (fd 3u) is held by [501 601]",
+		"relay 601's socket 0x2222222222222222 (fd 5u) is held by [501 601]",
+	}
+	got := judgeHolders(parseLsof(leaky), p.relays, p.vzProcs)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("leaky holders:\n%s\nwant\n%s", strings.Join(got, "\n"),
+			strings.Join(want, "\n"))
+	}
+	if bad := judgeHolders(nil, p.relays, nil); len(bad) != 2 {
+		t.Errorf("relays that hold nothing: %v", bad)
+	}
+}
+
+func TestOtherLink(t *testing.T) {
+	a := netip.MustParsePrefix("100.127.255.252/30")
+	got, ok := otherLink(a, []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")})
+	if !ok || got.String() != "100.127.255.248/30" {
+		t.Errorf("otherLink = %v, %v", got, ok)
+	}
+	host := []netip.Prefix{netip.MustParsePrefix("100.127.255.240/29"),
+		netip.MustParsePrefix("fe80::/64")}
+	if got, _ = otherLink(netip.MustParsePrefix("100.127.255.248/30"), host); got.String() !=
+		"100.127.255.236/30" {
+		t.Errorf("otherLink past A and a host network = %v", got)
+	}
+	if _, ok = otherLink(a, []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10")}); ok {
+		t.Error("otherLink found a link inside a host network")
+	}
+	relay, guest := hostOf(got)
+	if relay.String() != "100.127.255.237" || guest.String() != "100.127.255.238" {
+		t.Errorf("hostOf(%s) = %s, %s", got, relay, guest)
+	}
+}
+
+func TestLineString(t *testing.T) {
+	for _, tc := range []struct {
+		l    line
+		want string
+	}{
+		{line{id: "1", what: "https fetch", result: pass}, "1 https fetch : pass"},
+		{line{id: "2", what: "x", result: notRun, detail: "why"}, "2 x : not run: why"},
+		{line{id: "4", what: "y", result: notApplicable, detail: "by construction (DRV-80)"},
+			"4 y : not applicable: by construction (DRV-80)"},
+	} {
+		if tc.l.String() != tc.want {
+			t.Errorf("%q, want %q", tc.l.String(), tc.want)
+		}
+	}
+}

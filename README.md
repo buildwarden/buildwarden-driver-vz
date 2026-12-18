@@ -20,7 +20,8 @@ requests only, and reaches `main` in the program's landing merge.
 The vz driver runs builds in a macOS VM on Apple's Virtualization.framework,
 on an Apple Silicon Mac with macOS 13 or later. This repository holds the
 driver's command (`cmd/warden-driver-vz`), the driver (`internal/vz`), its
-image tooling (`tools/vz-image-prep`) and its documents. `warden` finds
+image tooling (`tools/vz-image-prep`), the native proof of its build link
+(`tools/build-link`) and its documents. `warden` finds
 `warden-driver-vz` on `PATH`, then beside itself. To build and run it from
 this repository, with Go 1.26 and the Xcode Command Line Tools
 (`xcode-select --install`), on an Apple Silicon Mac:
@@ -39,7 +40,8 @@ are built from BuildWarden at the version `go.mod` pins, without cgo. On any
 other host `make build` builds nothing and exits 2; `make test` runs the
 tests, the driver contract's static tier among them, and `make lint` the
 linters, on any host. `make driver-conformance` runs the contract's suite
-against the driver. [The guide](docs/guide.md) has the requirements, the
+against the driver, and `make build-link` proves the build link on the Mac
+(the guide's "The build link"). [The guide](docs/guide.md) has the requirements, the
 image, the messages and building from source; [How it
 works](docs/how-it-works.md) the driver's flow. Report a defect at
 [the issues](https://github.com/buildwarden/buildwarden-driver-vz/issues/new).

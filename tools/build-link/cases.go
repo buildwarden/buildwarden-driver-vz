@@ -1,0 +1,218 @@
+//go:build darwin
+
+package main
+
+import (
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/buildwarden/buildwarden-driver-vz/tools/build-link/report"
+)
+
+// run runs every case.
+func (p *prog) run() {
+	w, bLink, whyNoB, ok := p.prepare()
+	if !ok {
+		return
+	}
+	p.caseLink(w, bLink, whyNoB)
+	p.caseKept()
+	p.print(line{id: "4", what: "each part DRV-79 rests on, broken", result: notApplicable,
+		detail: "by construction (DRV-80)"})
+}
+
+var linkRE = regexp.MustCompile(`(?m)^build link (\S+) \(`)
+
+// prepare records the host, the image and doctor, finds what case 2 aims
+// at, chooses build B's link and starts the Mac's listeners. When it cannot
+// go on it prints every case as not run.
+func (p *prog) prepare() (w world, bLink netip.Prefix, whyNoB string, ok bool) {
+	_, host := p.cmd("sw_vers", "sw_vers")
+	p.note("host: %s", strings.Join(strings.Fields(host), " "))
+	_, images := p.cmd("image-list", p.warden, "image", "list", "--driver", "vz")
+	p.note("image: %s", strings.TrimSpace(images))
+	code, doctor := p.cmd("doctor", p.warden, "doctor", "--driver", "vz")
+	m := linkRE.FindStringSubmatch(doctor)
+	if code != 0 || m == nil {
+		p.notRunAll("warden doctor --driver vz is not ready (exit " +
+			fmt.Sprint(code) + "): see its evidence")
+		return w, bLink, "", false
+	}
+	link, err := netip.ParsePrefix(m[1])
+	if err != nil {
+		p.notRunAll("warden doctor names no build link: " + err.Error())
+		return w, bLink, "", false
+	}
+	v4, v6, bind6, nets := macAddrs()
+	p.lis, err = listen(append(append([]string{}, v4...), bind6...))
+	if err != nil {
+		p.notRunAll("the Mac's listeners: " + err.Error())
+		return w, bLink, "", false
+	}
+	w = world{macV4: v4, macV6: v6, router: router(), link: link, port: p.lis.port}
+	p.note("build A's link %s; the Mac's listeners on port %d of %v %v", link,
+		w.port, v4, bind6)
+	for _, s := range p.lis.skipped {
+		p.note("no listener on %s", s)
+	}
+	if pr := p.ps("ps-before"); len(pr.relays) > 0 || len(pr.vzProcs) > 0 {
+		whyNoB = "another vz build or macOS VM is running"
+	}
+	if bLink, ok = otherLink(link, nets); !ok && whyNoB == "" {
+		whyNoB = "no /30 below 100.127.255.252 is clear of the Mac's networks"
+	}
+	return w, bLink, whyNoB, true
+}
+
+func (p *prog) notRunAll(why string) {
+	for _, id := range []string{"1", "2", "3"} {
+		p.print(line{id: id, what: "every target", result: notRun, detail: why})
+	}
+	p.print(line{id: "4", what: "each part DRV-79 rests on, broken", result: notApplicable,
+		detail: "by construction (DRV-80)"})
+}
+
+// holdB starts build B on bLink, which writes its markers and holds the
+// Mac's second macOS VM, and fills in w what case 2 aims at of it.
+func (p *prog) holdB(w *world, bLink netip.Prefix, token string) (report.Result, string) {
+	b, err := p.startBuild("build-B", report.Spec{Mark: token}, 3600,
+		"--build-link", bLink.String(), "--timeout", "90m")
+	if err != nil {
+		return report.Result{}, "build B did not start: " + err.Error()
+	}
+	p.holder = b
+	res, ok := b.result(20 * time.Minute)
+	pr := p.ps("ps-build-B")
+	why := ""
+	switch {
+	case !ok:
+		why = "build B did not run its probe within 20 minutes: see " + b.dir
+	case len(pr.relays) != 1:
+		why = fmt.Sprintf("build B runs %d host relays, not one: see its ps",
+			len(pr.relays))
+	}
+	if why != "" {
+		b.stop()
+		p.holder = nil
+		return res, why
+	}
+	for pid := range pr.relays {
+		w.otherClaim = pr.claims[pid]
+	}
+	relay, guest := hostOf(bLink)
+	w.otherRelay, w.otherGuest = relay.String(), guest.String()
+	return res, ""
+}
+
+// caseLink is cases 1 and 2, and the first half of case 3: build A probes
+// everything while build B holds the second VM.
+func (p *prog) caseLink(w world, bLink netip.Prefix, whyNoB string) {
+	token := fmt.Sprintf("build B %d", time.Now().UnixNano())
+	var resB report.Result
+	if whyNoB == "" {
+		resB, whyNoB = p.holdB(&w, bLink, token)
+	}
+	cs := append(relayChecks(), linkChecks(w)...)
+	spec := report.Spec{Guest: true}
+	for _, c := range cs {
+		spec.Targets = append(spec.Targets, c.t)
+	}
+	a, err := p.startBuild("build-A", spec, 45, "--timeout", "60m")
+	if err != nil {
+		p.notRunAll("build A did not start: " + err.Error())
+		return
+	}
+	resA, okA := a.result(30 * time.Minute)
+	holders := []string{"build B did not run"}
+	if okA && whyNoB == "" {
+		holders = p.holders()
+	}
+	if !okA {
+		a.stop() // no result within the wait: it is not going to give one
+	}
+	code := a.wait()
+	p.cleanup()
+	if !okA {
+		why := fmt.Sprintf("build A exited %d with no probe result: see %s", code, a.dir)
+		p.print(verdict("1", "the relay answers", []string{why}),
+			verdict("2", "nothing else answers", []string{why}),
+			line{id: "3", what: "build A sees nothing build B wrote", result: notRun,
+				detail: why})
+		return
+	}
+	p.note("guest: %s", resA.OS)
+	ledger, valid := p.inspect("inspect-build-A", a.output())
+	p.print(judgeRelay(relayChecks(), resA, ledger, valid)...)
+	p.print(judgeGuest(resA.Guest, relayLog(a))...)
+	p.print(judgeLink(linkChecks(w), resA, ledger, w)...)
+	p.print(judgeHits(p.lis.seen(), w))
+	const own = "each relay alone holds its end of its pair, each driver its build's"
+	if whyNoB != "" {
+		p.print(line{id: "2", what: "build B's relay, guest and claim port, and " + own,
+			result: notRun, detail: whyNoB})
+		p.print(line{id: "3", what: "build A sees nothing build B wrote before it started",
+			result: notRun, detail: whyNoB})
+		return
+	}
+	p.print(verdict("2", own, holders))
+	p.print(judgeMarkers("build A sees nothing build B wrote before it started", resB, resA))
+}
+
+// holders looks, while both builds run, at who holds each Unix socket.
+func (p *prog) holders() []string {
+	pr := p.ps("ps-both")
+	_, out := p.cmd("lsof-both", "lsof", "-n", "-P", "-U")
+	bad := judgeHolders(parseLsof(out), pr.relays, pr.vzProcs)
+	if len(pr.relays) != 2 {
+		bad = append(bad, fmt.Sprintf("%d host relays run, not two", len(pr.relays)))
+	}
+	return bad
+}
+
+// caseKept is the second half of case 3: a kept build writes the markers,
+// and the build after it, from the same image, sees none.
+func (p *prog) caseKept() {
+	kept := filepath.Join(p.out, "kept")
+	if err := os.MkdirAll(kept, 0o755); err != nil {
+		p.print(line{id: "3", what: "build 2 sees nothing of build 1, kept",
+			result: notRun, detail: err.Error()})
+		return
+	}
+	token := fmt.Sprintf("build 1 %d", time.Now().UnixNano())
+	res1, ok1, r1 := p.build("build-1-kept", report.Spec{Mark: token}, "--keep-vms",
+		"--tmpdir", kept, "--timeout", "30m")
+	left, _ := os.ReadDir(kept)
+	res2, ok2, r2 := p.build("build-2", report.Spec{}, "--timeout", "30m")
+	const what = "build 2 sees nothing of build 1, kept (--keep-vms)"
+	switch {
+	case !ok1 || !ok2:
+		p.print(verdict("3", what, []string{fmt.Sprintf("build 1 (exit %d) or build 2 "+
+			"(exit %d) has no probe result: see %s and %s", exitOf(r1), exitOf(r2),
+			dirOf(r1), dirOf(r2))}))
+	case len(left) == 0:
+		p.print(verdict("3", what, []string{"build 1 kept nothing in " + kept}))
+	default:
+		p.print(judgeMarkers(what, res1, res2))
+	}
+	p.note("build 1 kept %d work directory(ies); removed with %s", len(left), kept)
+	_ = os.RemoveAll(kept)
+}
+
+func exitOf(r *running) int {
+	if r == nil {
+		return -1
+	}
+	return r.code
+}
+
+func dirOf(r *running) string {
+	if r == nil {
+		return "(not started)"
+	}
+	return r.dir
+}
