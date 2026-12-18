@@ -6,35 +6,40 @@
       "id": "106b:1a01",
       "class": "0c03fe",
       "attached": [
-        "AppleVirtIOPCITransport"
+        "AppleVirtIOPCITransport",
+        "AppleVirtIOUSBConfiguration"
       ]
     },
     {
       "id": "106b:1a08",
       "class": "ff0000",
       "attached": [
-        "AppleVirtIOPCITransport"
+        "AppleVirtIOPCITransport",
+        "AvpFairPlayDriver"
       ]
     },
     {
       "id": "106b:1a0c",
       "class": "ff0000",
       "attached": [
-        "AppleVirtIOPCITransport"
+        "AppleVirtIOPCITransport",
+        "AppleVirtualPlatformIdentityVirtioMessenger"
       ]
     },
     {
       "id": "106b:1a0d",
       "class": "078000",
       "attached": [
-        "AppleVirtIOPCITransport"
+        "AppleVirtIOPCITransport",
+        "AppleVirtIOSocket"
       ]
     },
     {
       "id": "106b:1a11",
       "class": "ff0000",
       "attached": [
-        "AppleVirtIOPCITransport"
+        "AppleVirtIOPCITransport",
+        "AppleVirtualPlatformProvisioningMessenger"
       ]
     }
   ]

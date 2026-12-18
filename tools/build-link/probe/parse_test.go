@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/buildwarden/buildwarden-driver-vz/tools/build-link/report"
@@ -78,6 +79,24 @@ func TestParseIoreg(t *testing.T) {
         "vendor-id" = <ffff0000>
       }
       
++-o pci106b,1a0d@9  <class IOPCIDevice, id 0x100000320, registered, matched, active>
+  | {
+  |   "vendor-id" = <6b100000>
+  |   "device-id" = <0d1a0000>
+  |   "class-code" = <00800700>
+  | }
+  | 
+  +-o AppleVirtIOPCITransport  <class AppleVirtIOPCITransport, id 0x100000410, registered>
+    | {
+    |   "IOProviderClass" = "IOPCIDevice"
+    |   "vendor-id" = <ffff0000>
+    | }
+    | 
+    +-o AppleVirtIOSocket  <class AppleVirtIOSocket, id 0x100000420, registered>
+        {
+          "IOProviderClass" = "AppleVirtIOTransport"
+        }
+        
 +-o pci106b,1a05@0  <class IOPCIDevice, id 0x100000300, registered>
     {
       "vendor-id" = <6b100000>
@@ -88,10 +107,22 @@ func TestParseIoreg(t *testing.T) {
 	want := []report.Device{
 		{Name: "pci1af4,1041@5", Vendor: 0x1af4, Device: 0x1041, Class: 0x020000,
 			Drivers: []string{"AppleVirtIONetwork"}},
+		{Name: "pci106b,1a0d@9", Vendor: 0x106b, Device: 0x1a0d, Class: 0x078000,
+			Drivers: []string{"AppleVirtIOPCITransport", "AppleVirtIOSocket"}},
 		{Name: "pci106b,1a05@0", Vendor: 0x106b, Device: 0x1a05, Class: 0x060000},
 	}
 	if got := parseIoreg(out); !reflect.DeepEqual(got, want) {
 		t.Errorf("parseIoreg =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// TestIoregDepth: the probe reads deep enough to see the function driver
+// above each device's transport: at -d2 every Apple virtio device shows
+// only AppleVirtIOPCITransport, which cannot tell a platform device from a
+// channel.
+func TestIoregDepth(t *testing.T) {
+	if !slices.Contains(ioregArgs, "-d3") {
+		t.Errorf("ioreg %v does not read three levels (-d3)", ioregArgs)
 	}
 }
 

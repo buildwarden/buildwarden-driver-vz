@@ -99,7 +99,8 @@ type Iface struct {
 }
 
 // Device is one PCI device as the guest's I/O registry shows it; Drivers
-// are the classes of what the guest attached to it, which name what it is.
+// are the classes of what the guest attached to it, two levels deep (a
+// transport, then the function driver above it), which name what it is.
 type Device struct {
 	Name    string   `json:"name"`
 	Vendor  uint16   `json:"vendor"`

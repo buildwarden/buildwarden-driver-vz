@@ -115,10 +115,18 @@ func parseNetstat(out string) (in, outp uint64, err error) {
 	return 0, 0, fmt.Errorf("no link row")
 }
 
-// parseIoreg reads `ioreg -r -c IOPCIDevice -l -w0 -d2`: each device's
+// ioregArgs ask ioreg for each PCI device and three levels of what the
+// guest attached to it: the device, the transport bound to it and the
+// function driver bound above that, which names what the device is.
+var ioregArgs = []string{"-r", "-c", "IOPCIDevice", "-l", "-w0", "-d3"}
+
+// parseIoreg reads `ioreg` with ioregArgs: each device's
 // name, vendor, device and class, read from its properties, which the I/O
 // registry keeps as little-endian data (<f41a0000>), and the class of each
-// object the guest attached to it (its children: the drivers bound to it).
+// object the guest attached to it, in the registry's order: its children
+// and theirs, such as the virtio transport bound to the device and the
+// function driver bound above it (AppleVirtIOPCITransport, then
+// AppleVirtIOSocket), which names what the device is.
 func parseIoreg(out string) []report.Device {
 	var devs []report.Device
 	root, child := -1, false

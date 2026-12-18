@@ -351,7 +351,9 @@ listens on one port of every address it holds; then a build kept with
 **The platform snapshot.** `tools/build-link/platform-devices.json` is the
 one place the virtual Mac's platform devices are kept: it names the date it
 was taken and the guest's macOS, and lists each device by its PCI vendor and
-device ID, with its class and what the guest attached to it. Case 2 lists
+device ID, with its class and what the guest attached to it: the virtio
+transport and the function driver above it, which names what the device
+is (`AppleVirtIOSocket`, for example). Case 2 lists
 each under its line with what the guest attached to it. Any other device, an
 Apple one included, fails the line naming it, and so does a device of the
 snapshot the guest does not show; the line then says the snapshot no longer

@@ -26,7 +26,7 @@ func guestBefore() *report.Guest {
 	} else {
 		g.Err = append(g.Err, "ifconfig: "+err.Error())
 	}
-	out, err := exec.Command("ioreg", "-r", "-c", "IOPCIDevice", "-l", "-w0", "-d2").Output()
+	out, err := exec.Command("ioreg", ioregArgs...).Output()
 	if err == nil {
 		g.Devices = parseIoreg(string(out))
 	} else {
