@@ -304,25 +304,36 @@ func testJudgeGuest(t *testing.T, snap platformSnapshot) {
 	}
 }
 
-// TestJudgeVsock: the line passes only when every port tried was refused,
-// reset or not answered; a connection fails naming the port, and so does a
-// check that should run but cannot (q5): no VM socket, a port never tried,
-// a step of the probe's own that failed, or a connect that ended otherwise.
+// TestJudgeVsock: the line passes only when, as the build's user, every
+// public-family socket gave ENODEV and every private-protocol socket EPERM
+// (q6); a socket that opens fails naming it and how its connect ended, a
+// refusal included, and so does a check that should run but cannot (q5): a
+// target never tried, a step of the probe's own that failed, or any other
+// error, the other family's among them.
 func TestJudgeVsock(t *testing.T) {
 	ts := vsockTargets(testWorld.port)
 	var ports []string
 	for _, tg := range ts {
-		ports = append(ports, tg.Addr)
+		ports = append(ports, tg.Kind+" "+tg.Addr)
 	}
-	if want := []string{"22", "53", "80", "443", "8300", "40000"}; !slices.Equal(ports, want) ||
-		ts[0].Kind != report.KindVsock || ts[0].ID != "vsock mac/22" {
-		t.Fatalf("vsockTargets = %+v, want the link's TCP ports %v", ts, want)
+	if want := []string{"vsock 22", "vsock 53", "vsock 80", "vsock 443", "vsock 8300",
+		"vsock 40000", "vsock-private 1", "vsock-private 1024"}; !slices.Equal(ports, want) ||
+		ts[0].ID != "vsock mac/22" || ts[7].ID != "vsock private mac/1024" {
+		t.Fatalf("vsockTargets = %+v, want the link's TCP ports and 1, 1024: %v", ts, want)
+	}
+	const user = "uid=0(root) gid=0(wheel)"
+	refused := func(tg report.Target) report.Obs {
+		if tg.Kind == report.KindVsockPrivate {
+			return report.Obs{ID: tg.ID, Seen: report.VsockNotPermitted,
+				Err: "operation not permitted"}
+		}
+		return report.Obs{ID: tg.ID, Seen: report.VsockNoDevice,
+			Err: "operation not supported by device"}
 	}
 	answer := func(id string, o report.Obs, tried bool) report.Result {
-		var r report.Result
-		for i, tg := range ts {
-			got := report.Obs{ID: tg.ID, Seen: []string{report.VsockRefused,
-				report.VsockReset, report.VsockTimeout}[i%3]}
+		r := report.Result{User: user}
+		for _, tg := range ts {
+			got := refused(tg)
 			if tg.ID == id {
 				if !tried {
 					continue
@@ -335,40 +346,57 @@ func TestJudgeVsock(t *testing.T) {
 		return r
 	}
 	l := judgeVsock(ts, answer("", report.Obs{}, true))
-	if l.result != pass || l.what != vsockWhat || len(l.notes) != len(ts) ||
-		l.notes[0] != "vsock mac/22: refused" || l.notes[1] != "vsock mac/53: reset" {
-		t.Errorf("nothing accepted: %s %q", l, l.notes)
+	if l.result != pass || l.what != vsockWhat || len(l.notes) != len(ts)+1 ||
+		l.notes[0] != "the build's user: "+user ||
+		l.notes[1] != "vsock mac/22: no device (operation not supported by device)" ||
+		l.notes[8] != "vsock private mac/1024: not permitted (operation not permitted)" {
+		t.Errorf("no VM socket opens: %s %q", l, l.notes)
 	}
-	const id = "vsock mac/8300"
+	const pub, priv = "vsock mac/8300", "vsock private mac/1"
 	for name, tc := range map[string]struct {
+		id    string
 		o     report.Obs
 		tried bool
 		want  string
 	}{
-		"connected": {report.Obs{Seen: report.VsockConnected}, true,
-			id + " accepted the guest's connection"},
-		"no VM socket": {report.Obs{Seen: report.VsockNoSocket,
-			Err: "address family not supported by protocol family"}, true,
-			id + " not tried: the guest could not open a VM socket " +
-				"(address family not supported by protocol family)"},
-		"a probe error": {report.Obs{Seen: report.VsockProbeError,
+		"public opens, the Mac accepts": {pub, report.Obs{Seen: report.VsockConnected},
+			true, pub + ": a VM socket of the public family opened, and the Mac " +
+				"accepted its connection"},
+		"public opens, the Mac refuses": {pub, report.Obs{Seen: report.VsockRefused,
+			Err: "resource temporarily unavailable"}, true, pub + ": a VM socket of " +
+			"the public family opened (its connect: refused (resource temporarily " +
+			"unavailable))"},
+		"private opens, no answer": {priv, report.Obs{Seen: report.VsockTimeout,
+			Err: "i/o timeout"}, true, priv + ": a VM socket of the private protocol " +
+			"opened (its connect: timeout (i/o timeout))"},
+		"private opens, another end": {priv, report.Obs{Seen: report.VsockConnectFailed,
+			Err: "no route to host"}, true, priv + ": a VM socket of the private " +
+			"protocol opened (its connect: connect failed (no route to host))"},
+		"public refused otherwise": {pub, report.Obs{Seen: report.VsockNoSocket,
+			Err: "permission denied"}, true,
+			pub + ": no VM socket (permission denied), not ENODEV"},
+		"public not permitted": {pub, report.Obs{Seen: report.VsockNotPermitted,
+			Err: "operation not permitted"}, true,
+			pub + ": not permitted (operation not permitted), not ENODEV"},
+		"private has no device": {priv, report.Obs{Seen: report.VsockNoDevice,
+			Err: "operation not supported by device"}, true,
+			priv + ": no device (operation not supported by device), not EPERM"},
+		"a probe error": {pub, report.Obs{Seen: report.VsockProbeError,
 			Err: "making the socket non-blocking: bad file descriptor"}, true,
-			id + " not tried: the probe failed at making the socket non-blocking: " +
+			pub + " not tried: the probe failed at making the socket non-blocking: " +
 				"bad file descriptor"},
-		"another end of the connect": {report.Obs{Seen: report.VsockConnectFailed,
-			Err: "no route to host"}, true,
-			id + ": connect failed no route to host, not a refusal"},
-		"something unknown": {report.Obs{Seen: "error: bad file descriptor"}, true,
-			id + ": error: bad file descriptor, not a refusal"},
-		"not tried": {report.Obs{}, false, id + " not tried"},
+		"something unknown": {priv, report.Obs{Seen: "error: bad file descriptor"}, true,
+			priv + ": error: bad file descriptor, not EPERM"},
+		"not tried": {priv, report.Obs{}, false, priv + " not tried"},
 	} {
-		l := judgeVsock(ts, answer(id, tc.o, tc.tried))
+		l := judgeVsock(ts, answer(tc.id, tc.o, tc.tried))
 		if l.result != fail || l.detail != tc.want {
-			t.Errorf("%s: %s, want fail: %s", name, l, tc.want)
+			t.Errorf("%s: %s\nwant fail: %s", name, l, tc.want)
 		}
 	}
-	if l := judgeVsock(nil, report.Result{}); l.result != fail || l.detail != "no port tried" {
-		t.Errorf("no target: %s", l)
+	if l := judgeVsock(nil, report.Result{}); l.result != fail ||
+		l.detail != "no VM socket tried" || l.notes[0] != "the build's user: not recorded" {
+		t.Errorf("no target: %s %q", l, l.notes)
 	}
 }
 

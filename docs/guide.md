@@ -252,7 +252,9 @@ it makes, and removes at the build's teardown:
   the build configures, its guest shows the virtual Mac platform's own
   (`VZMacPlatformConfiguration`), which no setting removes: case 2 below
   checks them against a snapshot. One of them is a virtio socket the
-  platform brings itself (the guest binds `AppleVirtIOSocket` to it). It is
+  platform brings itself (the guest binds `AppleVirtIOSocket` to it), which
+  carries Apple's `remoted` over the platform's private VM-socket protocol;
+  the guest's kernel refuses that protocol to the build. It is
   no channel for the build: Virtualization.framework connects a guest's VM
   socket to the Mac only through a socket device the VM's configuration
   lists (`VZVirtioSocketDeviceConfiguration`, which the guest shows as a
@@ -261,8 +263,8 @@ it makes, and removes at the build's teardown:
   no process on the Mac, the driver and the relays included, holds the
   other end of the platform's socket. That rests on the build VM's
   configuration, which a unit test pins with no socket device (in `make
-  test`); case 2 shows from inside the guest that the Mac refuses its
-  VM-socket connections on the ports it tries;
+  test`); case 2 shows from inside the guest that the build can open no VM
+  socket at all;
 - the relay: a copy of the host relay (`--mode host`) in the build's work
   directory, started for this build and stopped at its teardown, holding
   the other end;
@@ -327,11 +329,18 @@ listens on one port of every address it holds; then a build kept with
    devices are its disk, its NVRAM, that NIC, bridges and the virtual Mac's
    platform devices of the snapshot (below), so it has no channel to the
    Mac but the NIC: no shared directory, socket, serial port or console,
-   whose traffic would bypass the relay and the ledger; VM-socket
-   connections from the guest to the Mac (CID 2) are refused on the ports
-   tried, the TCP ports tried on the link (a refusal, a reset or no answer;
-   a guest that cannot open a VM socket, or a port not tried, fails the
-   line, since the check did not run); on the
+   whose traffic would bypass the relay and the ledger; the build can open
+   no VM socket, as the build's user (the line records the guest's `id`):
+   the public family has no device (`ENODEV`), since the VM lists no socket
+   device, and the platform's private protocol, which carries Apple's
+   `remoted`, is refused (`EPERM`). A socket that opens fails the line
+   naming it, and the probe still connects it to the Mac (CID 2), on the
+   TCP ports tried on the link for the public family and on ports 1 and
+   1024 for the private one, and keeps how each connect ended (a refusal,
+   which macOS may report as `EAGAIN`, a reset, no answer, or the Mac
+   accepting it) as evidence; any other error, a socket not tried or an
+   error of the probe's own fails the line too, since the check did not
+   run; on the
    link, the relay's address, the Mac's, its router's, build B's relay and
    guest, 169.254.169.254 and a public address each answer exactly as
    192.0.2.1, an address that exists nowhere, does, and over IPv6 nothing answers but the guest; through the

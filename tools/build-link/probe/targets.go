@@ -65,24 +65,27 @@ func probe(t report.Target, gateway string) report.Obs {
 		}
 		return report.Obs{Seen: "resolved"}
 	case report.KindVsock:
-		return vsock(t.Addr)
+		return vsock(0, t.Addr)
+	case report.KindVsockPrivate:
+		return vsock(1, t.Addr)
 	}
 	return report.Obs{Seen: "error", Err: "unknown kind " + t.Kind}
 }
 
-// vsock connects a VM socket to the Mac (CID 2) on port, as a build would
-// reach a process on the Mac over a virtio socket, and keeps how the connect
-// ended (connectEnd). A guest that cannot open a VM socket shows
-// report.VsockNoSocket, and a step of the probe's own that fails
-// report.VsockProbeError, neither of which is an answer of the Mac's.
-func vsock(port string) report.Obs {
+// vsock opens a VM socket of protocol (0, the public family; 1, the
+// platform's private protocol) as the build's user, and keeps why it did not
+// open (socketRefused). If it opens, it connects it to the Mac (CID 2) on
+// port, as a build would reach a process on the Mac, and keeps how the
+// connect ended (connectEnd). A step of the probe's own that fails shows
+// report.VsockProbeError, which is no answer of the guest's or the Mac's.
+func vsock(protocol int, port string) report.Obs {
 	p, err := strconv.ParseUint(port, 10, 32)
 	if err != nil {
 		return vsockProbeError("the port", err)
 	}
-	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM, 0)
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM, protocol)
 	if err != nil {
-		return report.Obs{Seen: report.VsockNoSocket, Err: err.Error()}
+		return socketRefused(err)
 	}
 	defer unix.Close(fd)
 	if err := unix.SetNonblock(fd, true); err != nil {

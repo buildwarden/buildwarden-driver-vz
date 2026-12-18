@@ -52,6 +52,7 @@ func run(spec report.Spec) report.Result {
 	if out, err := exec.Command("sw_vers").Output(); err == nil {
 		res.OS = strings.Join(strings.Fields(string(out)), " ")
 	}
+	res.User = user()
 	if spec.Mark != "" {
 		res.Wrote = mark(spec.Mark)
 	}
@@ -71,6 +72,15 @@ func run(spec report.Spec) report.Result {
 		res.Guest = g
 	}
 	return res
+}
+
+// user is the guest's id: the user the build, and so the probe, runs as.
+func user() string {
+	out, err := exec.Command("id").Output()
+	if err != nil {
+		return "id failed: " + err.Error()
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // markerPaths maps each marker's name in the result to its path here.

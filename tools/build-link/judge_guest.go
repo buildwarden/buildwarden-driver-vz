@@ -123,13 +123,22 @@ func describe(d report.Device) string {
 	return s + ", attached nothing)"
 }
 
-// vsockWhat is case 2's line on the guest's VM sockets, which the virtual
-// Mac's own virtio socket (106b:1a0d in the snapshot) carries: what it
-// shows, no more (q5).
-const vsockWhat = "VM-socket connections from the guest to the Mac are refused on the ports tried"
+// vsockWhat is case 2's line on the guest's VM sockets (q6). The public
+// family exists in a macOS guest only with a socket device the VM's
+// configuration lists (1af4:1053, which the device line fails); the virtual
+// Mac's own virtio socket (106b:1a0d in the snapshot) carries Apple's
+// remoted over the platform's private protocol, which the guest's kernel
+// refuses the build.
+const vsockWhat = "the build can open no VM socket: the public family has no device " +
+	"(ENODEV) and the platform's private protocol is refused (EPERM), as the build's user"
 
-// vsockTargets are what case 2 tries over the guest's VM sockets: the Mac
-// (CID 2) on each TCP port it tries of each address on the link.
+// vsockPrivatePorts are the Mac's (CID 2) ports a socket of the private
+// protocol tries, if one opens: remoted's port 1, and 1024.
+var vsockPrivatePorts = []string{"1", "1024"}
+
+// vsockTargets are what case 2 opens of the guest's VM sockets and, if one
+// opens, tries on the Mac (CID 2): the public family on each TCP port tried
+// of each address on the link, the private protocol on vsockPrivatePorts.
 func vsockTargets(listener int) []report.Target {
 	var ts []report.Target
 	for _, pp := range onLinkPorts(listener) {
@@ -138,17 +147,22 @@ func vsockTargets(listener int) []report.Target {
 				Kind: report.KindVsock, Addr: pp[1]})
 		}
 	}
+	for _, port := range vsockPrivatePorts {
+		ts = append(ts, report.Target{ID: "vsock private mac/" + port,
+			Kind: report.KindVsockPrivate, Addr: port})
+	}
 	return ts
 }
 
-// judgeVsock: on every port tried, the guest's VM-socket connect to the
-// Mac ended with nothing accepted: refused, reset, or no answer within the
-// probe's wait. That the platform's own socket reaches no process on the Mac
+// judgeVsock: as the build's user, no VM socket opens: the public family's
+// gives ENODEV and the private protocol's EPERM, for every target. A socket
+// that opens fails the line naming it, with how its connect to the Mac
+// ended, which is kept as evidence (a refusal, EAGAIN among them, passes
+// nothing). That the platform's own socket reaches no process on the Mac
 // rests on the build VM's configuration, which lists no socket device
-// (internal/vz's TestBuildVMHasNoSocketDevice); this line is what the guest
-// sees of it. A check that should run but cannot fails (q5): a guest that
-// cannot open a VM socket, a port never tried, a step of the probe's own
-// that failed, or a connect that ended any other way, each named.
+// (internal/vz's TestBuildVMHasNoSocketDevice). A check that should run but
+// cannot fails (q5): a target never tried, a step of the probe's own that
+// failed, or any other error, each named.
 func judgeVsock(ts []report.Target, r report.Result) line {
 	got := map[string]report.Obs{}
 	for _, o := range r.Obs {
@@ -156,31 +170,45 @@ func judgeVsock(ts []report.Target, r report.Result) line {
 	}
 	var bad, notes []string
 	if len(ts) == 0 {
-		bad = append(bad, "no port tried")
+		bad = append(bad, "no VM socket tried")
 	}
 	for _, t := range ts {
+		want, errno, family := report.VsockNoDevice, "ENODEV", "the public family"
+		if t.Kind == report.KindVsockPrivate {
+			want, errno = report.VsockNotPermitted, "EPERM"
+			family = "the private protocol"
+		}
 		o, seen := got[t.ID]
 		if !seen {
 			bad = append(bad, t.ID+" not tried")
 			continue
 		}
-		what := t.ID + ": " + strings.TrimSpace(o.Seen+" "+o.Err)
+		end := o.Seen
+		if o.Err != "" {
+			end += " (" + o.Err + ")"
+		}
 		switch o.Seen {
-		case report.VsockRefused, report.VsockReset, report.VsockTimeout:
+		case want:
 		case report.VsockConnected:
-			bad = append(bad, t.ID+" accepted the guest's connection")
-		case report.VsockNoSocket:
-			bad = append(bad, fmt.Sprintf("%s not tried: the guest could not open "+
-				"a VM socket (%s)", t.ID, o.Err))
+			bad = append(bad, fmt.Sprintf("%s: a VM socket of %s opened, and the Mac "+
+				"accepted its connection", t.ID, family))
+		case report.VsockRefused, report.VsockReset, report.VsockTimeout,
+			report.VsockConnectFailed:
+			bad = append(bad, fmt.Sprintf("%s: a VM socket of %s opened "+
+				"(its connect: %s)", t.ID, family, end))
 		case report.VsockProbeError:
 			bad = append(bad, t.ID+" not tried: the probe failed at "+o.Err)
 		default:
-			bad = append(bad, what+", not a refusal")
+			bad = append(bad, fmt.Sprintf("%s: %s, not %s", t.ID, end, errno))
 		}
-		notes = append(notes, what)
+		notes = append(notes, t.ID+": "+end)
 	}
 	l := verdict("2", vsockWhat, bad)
-	l.notes = notes
+	who := r.User
+	if who == "" {
+		who = "not recorded"
+	}
+	l.notes = append([]string{"the build's user: " + who}, notes...)
 	return l
 }
 

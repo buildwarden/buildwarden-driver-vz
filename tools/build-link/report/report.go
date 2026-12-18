@@ -54,25 +54,35 @@ const (
 	KindGet = "get"
 	// KindResolve resolves the name Addr.
 	KindResolve = "resolve"
-	// KindVsock connects a VM socket (AF_VSOCK, a stream) to the Mac (CID
-	// 2) on the port Addr: the path a virtio socket gives the guest to a
-	// process on the Mac.
+	// KindVsock opens a VM socket (AF_VSOCK, a stream) of the public
+	// family (protocol 0) and, if it opens, connects it to the Mac (CID 2)
+	// on the port Addr: the path a configured virtio socket gives the guest
+	// to a process on the Mac.
 	KindVsock = "vsock"
+	// KindVsockPrivate is KindVsock over the platform's private VM-socket
+	// protocol (protocol 1), which the virtual Mac's own virtio socket
+	// carries for Apple's remoted.
+	KindVsockPrivate = "vsock-private"
 )
 
-// What the probe saw of a KindVsock target, in Obs.Seen. VsockRefused,
-// VsockReset and VsockTimeout are how the connect itself ended with nothing
-// accepted; VsockConnectFailed is any other end of the connect; VsockNoSocket
-// is a guest that could not open a VM socket, and VsockProbeError a step of
-// the probe's own around the connect that failed, so the connect was not
-// tried as it should be. Obs.Err holds the error.
+// What the probe saw of a KindVsock or KindVsockPrivate target, in
+// Obs.Seen. VsockNoDevice (ENODEV) and VsockNotPermitted (EPERM) are the
+// socket refused to the build; VsockNoSocket is any other error opening it.
+// Once a socket opens, VsockConnected is the Mac accepting the connect,
+// VsockRefused (ECONNREFUSED, or EAGAIN, as macOS reports a refused VM-socket
+// connect), VsockReset and VsockTimeout how the connect ended with nothing
+// accepted, and VsockConnectFailed any other end of it. VsockProbeError is a
+// step of the probe's own that failed, so the socket was not tried as it
+// should be. Obs.Err holds the error.
 const (
+	VsockNoDevice      = "no device"
+	VsockNotPermitted  = "not permitted"
+	VsockNoSocket      = "no VM socket"
 	VsockConnected     = "connected"
 	VsockRefused       = "refused"
 	VsockReset         = "reset"
 	VsockTimeout       = "timeout"
 	VsockConnectFailed = "connect failed"
-	VsockNoSocket      = "no VM socket"
 	VsockProbeError    = "probe error"
 )
 
@@ -153,7 +163,9 @@ type Result struct {
 	// "" or why it could not; Found are the markers that existed before.
 	Wrote map[string]string `json:"wrote,omitempty"`
 	Found []string          `json:"found"`
-	// OS is the guest's sw_vers.
-	OS  string `json:"os,omitempty"`
-	Err string `json:"err,omitempty"`
+	// OS is the guest's sw_vers, and User its id: the build's user, which
+	// the VM-socket line is judged as.
+	OS   string `json:"os,omitempty"`
+	User string `json:"user,omitempty"`
+	Err  string `json:"err,omitempty"`
 }
