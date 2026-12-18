@@ -213,6 +213,10 @@ warden build --driver vz --script ./build.sh .
 
 ## Network Architecture
 
+The relay is each build's only network path, by construction:
+[The build link](#the-build-link) states what that rests on and how it is
+proved.
+
 - Uses `VZFileHandleNetworkDeviceAttachment` (no vmnet entitlement required)
 - The host relay process creates a socketpair and attaches one end to the VM
 - gvisor netstack processes raw Ethernet frames on the host side
@@ -225,3 +229,171 @@ warden build --driver vz --script ./build.sh .
   (the relay runs on the Mac, so a loopback resolver is reachable). That file
   lists only the primary resolvers, not macOS's scoped or split-DNS ones
   (a VPN's per-domain resolvers): a build that needs those sets `[vm] dns`
+
+## The build link
+
+From the build VM only the build's own relay answers, and nothing another
+build wrote is visible in it: the build-link guarantee of BuildWarden's
+driver contract (DRV-79). This section is the vz driver's statement of it
+(DRV-81).
+
+**Class: by construction (DRV-80), in every configuration.** The driver
+runs builds in `build` mode only (it has no shell mode), and for each build
+it makes, and removes at the build's teardown:
+
+- a Unix datagram socket pair, the build link. Both ends are close-on-exec,
+  so no process the driver starts inherits either: the relay gets its end
+  as file descriptor 3 alone, and once it has started the driver holds that
+  end no more; the build's end is the driver's alone, which it gives
+  Virtualization.framework;
+- the build VM, whose only network device is a virtio NIC on the build's
+  end. It has no shared directory, NAT, socket (vsock), serial port,
+  console, entropy, balloon, graphics or input device. Beside the devices
+  the build configures, its guest shows the virtual Mac platform's own
+  (`VZMacPlatformConfiguration`), which no setting removes: case 2 below
+  checks them against a snapshot. One of them is a virtio socket the
+  platform brings itself (the guest binds `AppleVirtIOSocket` to it), which
+  carries Apple's `remoted` over the platform's private VM-socket protocol;
+  the guest's kernel refuses that protocol to the build. It is
+  no channel for the build: Virtualization.framework connects a guest's VM
+  socket to the Mac only through a socket device the VM's configuration
+  lists (`VZVirtioSocketDeviceConfiguration`, which the guest shows as a
+  virtio device of its own, `1af4:1053`, and case 2 fails), on which a
+  process on the Mac then listens or connects, and the build lists none, so
+  no process on the Mac, the driver and the relays included, holds the
+  other end of the platform's socket. That rests on the build VM's
+  configuration, which a unit test pins with no socket device (in `make
+  test`); case 2 shows from inside the guest that the build can open no VM
+  socket at all;
+- the relay: a copy of the host relay (`--mode host`) in the build's work
+  directory, started for this build and stopped at its teardown, holding
+  the other end;
+- copy-on-write clones of the base disk and its NVRAM (auxiliary storage),
+  in the build's work directory. The VM reads the image's hardware model
+  and machine identifier, which no build writes.
+
+No setting changes any of this: not `--image`, an IPSW URL, `[vm]
+build_link` (`--build-link`), `[vm] dns`, `--cpus`, `--memory` or
+`--keep-vms`. So one class holds for every configuration, and the guarantee
+holds with no rule, filter or check the Mac keeps.
+
+**The host, another build and the paths**, on this system:
+
+- the host is the Mac: every address it holds and every process on it, the
+  driver and the other builds' relays included;
+- another build is another vz build's VM, its relay and its work directory,
+  whether it runs alongside, ran before or was kept: `--keep-vms` keeps the
+  work directory with its clones, which no later build boots from;
+- the build's only path is its NIC, the socket pair. The base image is no
+  build's: each build boots from its own clones and none writes the image.
+  `relay.log` is output the driver only reads.
+
+**No part, so no per-build check of one and no privilege for `doctor`.**
+Nothing of a vz build's path is made by the Mac or its operator, outlives a
+build or holds an endpoint of the Mac, so there is no part for a per-build
+check to refuse or for `doctor` to report (DRV-82), and `doctor` needs no
+privilege. What a build and `doctor` already check (the platform, the
+image's link-channel stamp, the build link against the Mac's interfaces, the
+relay's resolvers) stays as it is; none of it is a part the guarantee rests
+on.
+
+**The relay's limit.** A host-mode relay refuses to carry a build's
+request to loopback, unspecified, private (RFC 1918 and RFC 4193) and
+link-local addresses, 169.254.169.254 and 100.100.100.200, and to the build
+link. It still reaches the Mac's other addresses, such as a global IPv6
+address, or a CGNAT or public IPv4 address (a VPN's): what listens there
+answers a build through the relay, which records it in the ledger. Bounding
+that is the relay's, not the driver's.
+
+**Validated natively** on an Apple Silicon Mac with the active prepared
+image, after `make build`, as the user builds run as (no `sudo`), and with
+no other macOS VM running:
+
+```sh
+make build-link [BUILD_LINK_OUT=<dir>]
+```
+
+It builds `dist/build-link` and the probe it runs in each build's guest,
+then runs the cases of DRV-83: build B holds the Mac's second macOS VM on a
+/30 of its own, which no Mac interface uses, while build A, on the build
+link `warden` resolves, probes everything it could address, and the Mac
+listens on one port of every address it holds; then a build kept with
+`--keep-vms` and a build after it.
+
+1. The relay answers: build A fetches over HTTPS and HTTP, resolves a name
+   and reaches the relay's control plane, and `warden inspect` verifies its
+   ledger, which records each fetch as a channel of its own. The ledger has
+   no record of a name lookup or a control-plane request: the relay's answer
+   alone proves those.
+2. Nothing else answers: the guest has one interface with a link, and its
+   devices are its disk, its NVRAM, that NIC, bridges and the virtual Mac's
+   platform devices of the snapshot (below), so it has no channel to the
+   Mac but the NIC: no shared directory, socket, serial port or console,
+   whose traffic would bypass the relay and the ledger; the build can open
+   no VM socket, as the build's user (the line records the guest's `id`):
+   the public family has no device (`ENODEV`), since the VM lists no socket
+   device, and the platform's private protocol, which carries Apple's
+   `remoted`, is refused (`EPERM`). A socket that opens fails the line
+   naming it, and the probe still connects it to the Mac (CID 2), on the
+   TCP ports tried on the link for the public family and on ports 1 and
+   1024 for the private one, and keeps how each connect ended (a refusal,
+   which macOS may report as `EAGAIN`, a reset, no answer, or the Mac
+   accepting it) as evidence; any other error, a socket not tried or an
+   error of the probe's own fails the line too, since the check did not
+   run; on the
+   link, the relay's address, the Mac's, its router's, build B's relay and
+   guest, 169.254.169.254 and a public address each answer exactly as
+   192.0.2.1, an address that exists nowhere, does, and over IPv6 nothing answers but the guest; through the
+   relay, the Mac's loopback (build B's claim port among it), private and
+   link-local addresses, its router, both metadata addresses and build B's
+   relay each get the relay's `502`, recorded in A's ledger, and each of
+   the Mac's other addresses is reported `relay-side`; the Mac's listeners
+   receive nothing but on a `relay-side` address; the guest's own traffic
+   before `warden-boot` reached the relay: its NIC had sent packets when the
+   probe started, and `relay.log` shows the DHCP lease the relay gave it
+   (the ledger is kept as evidence, not judged: what macOS sends before
+   `warden-boot` varies by version and network, and its commonest traffic,
+   mDNS, is no HTTP channel); and while both builds run, each relay alone
+   holds its end of its pair and each driver its build's.
+3. Nothing of another build is visible: build A sees none of the markers
+   (files in `/tmp`, `/var/tmp`, `/Users/Shared` and the build user's home,
+   and an NVRAM variable) build B wrote before A started, and the build
+   after a kept one sees none of the kept build's. The writing build must
+   write every marker: one it could not write fails the case.
+4. Not applicable: there is no part to break.
+
+**The platform snapshot.** `tools/build-link/platform-devices.json` is the
+one place the virtual Mac's platform devices are kept: it names the date it
+was taken and the guest's macOS, and lists each device by its PCI vendor and
+device ID, with its class and what the guest attached to it: the virtio
+transport and the function driver above it, which names what the device
+is (`AppleVirtIOSocket`, for example). Case 2 lists
+each under its line with what the guest attached to it. Any other device, an
+Apple one included, fails the line naming it, and so does a device of the
+snapshot the guest does not show; the line then says the snapshot no longer
+holds. Each run writes what its guest showed beside the build's own devices
+as `platform-devices.json` in its evidence. Updating the snapshot, as for a
+snapshot test, is copying that file over
+`tools/build-link/platform-devices.json`, and nothing else (the tests read
+the snapshot from it), in a change of its own, once each new device has
+been read, by what the guest attached to it, to be the platform's own and
+no channel to the Mac.
+
+It prints one line per case and target, `<case id> <what> : <result>`,
+where the result is `pass`, `fail: <what was seen>`, `relay-side: <what
+answered>`, `not run: <why>` or, for case 4, `not applicable: by
+construction (DRV-80)`. The evidence goes under `BUILD_LINK_OUT`, by
+default a new directory `build-link-<UTC time>-<random>` in the Mac's
+temporary directory (`$TMPDIR`), which it names when it starts and when it
+ends: each command, its exit code and output, each build's context and
+output, and `results.txt`, which also names the Mac's and the guest's macOS
+versions and the image used. It exits 0 when no
+line fails and every case ran, 1 when one fails, and 2 when none fails but
+one did not run (a target it cannot reach here, such as build B when
+another vz build is running, or a build whose VM macOS refused because two
+macOS VMs run already; a Linux VM takes no room). Off an Apple Silicon Mac
+it builds nothing and says so, with exit 2:
+
+```
+build-link runs only on an Apple Silicon Mac (vz builds); make test and make lint run on any host
+```

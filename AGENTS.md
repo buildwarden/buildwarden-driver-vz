@@ -80,6 +80,10 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
    against buildwarden's `make build` at the pin on the same Mac (its warden
    and its copy of the driver): they differ only in paths, build IDs,
    digests and the bug address.
+7. The build link: `make build-link`, which needs no `sudo` and no other
+   macOS VM running, exits 0: no line fails and every case ran, a
+   `relay-side` line being neither (the guide's "The build link", DRV-83).
+   Its evidence directory, which it names last, is the step's.
 
 ## Working here
 
