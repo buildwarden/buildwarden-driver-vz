@@ -251,7 +251,15 @@ it makes, and removes at the build's teardown:
   console, entropy, balloon, graphics or input device. Beside the devices
   the build configures, its guest shows the virtual Mac platform's own
   (`VZMacPlatformConfiguration`), which no setting removes: case 2 below
-  checks them against a snapshot;
+  checks them against a snapshot. One of them is a virtio socket the
+  platform brings itself (the guest binds `AppleVirtIOSocket` to it). It is
+  no channel for the build: Virtualization.framework gives a process on the
+  Mac a VM's virtio socket only as a socket device the VM's configuration
+  lists (`VZVirtioSocketDeviceConfiguration`, which the guest shows as a
+  virtio device of its own, `1af4:1053`, and case 2 fails), and the build
+  lists none, so no process on the Mac, the driver and the relays included,
+  holds the other end of the platform's socket. Case 2 checks it from
+  inside the guest;
 - the relay: a copy of the host relay (`--mode host`) in the build's work
   directory, started for this build and stopped at its teardown, holding
   the other end;
@@ -316,10 +324,12 @@ listens on one port of every address it holds; then a build kept with
    devices are its disk, its NVRAM, that NIC, bridges and the virtual Mac's
    platform devices of the snapshot (below), so it has no channel to the
    Mac but the NIC: no shared directory, socket, serial port or console,
-   whose traffic would bypass the relay and the ledger; on the link, the relay's address, the
-   Mac's, its router's, build B's relay and guest, 169.254.169.254 and a
-   public address each answer exactly as 192.0.2.1, an address that exists
-   nowhere, does, and over IPv6 nothing answers but the guest; through the
+   whose traffic would bypass the relay and the ledger; over the
+   platform's own virtio socket, the Mac (VM socket CID 2) accepts the
+   guest's connection on none of the TCP ports tried on the link; on the
+   link, the relay's address, the Mac's, its router's, build B's relay and
+   guest, 169.254.169.254 and a public address each answer exactly as
+   192.0.2.1, an address that exists nowhere, does, and over IPv6 nothing answers but the guest; through the
    relay, the Mac's loopback (build B's claim port among it), private and
    link-local addresses, its router, both metadata addresses and build B's
    relay each get the relay's `502`, recorded in A's ledger, and each of

@@ -130,6 +130,7 @@ func (p *prog) caseLink(w world, bLink netip.Prefix, whyNoB string) {
 	for _, c := range cs {
 		spec.Targets = append(spec.Targets, c.t)
 	}
+	spec.Targets = append(spec.Targets, vsockTargets(w.port)...)
 	a, err := p.startBuild("build-A", spec, 45, "--timeout", "60m")
 	if err != nil {
 		p.notRunAll("build A did not start: " + err.Error())
@@ -167,6 +168,7 @@ func (p *prog) caseLink(w world, bLink netip.Prefix, whyNoB string) {
 	ledger, valid := p.inspect("inspect-build-A", a.output())
 	p.print(judgeRelay(relayChecks(), resA, ledger, valid)...)
 	p.print(judgeGuest(resA.Guest, relayLog(a), p.platform(resA))...)
+	p.print(judgeVsock(vsockTargets(w.port), resA))
 	p.print(judgeLink(linkChecks(w), resA, ledger, w)...)
 	p.print(judgeHits(p.lis.seen(), w))
 	const own = "each relay alone holds its end of its pair, each driver its build's"

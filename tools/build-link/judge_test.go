@@ -304,6 +304,52 @@ func testJudgeGuest(t *testing.T, snap platformSnapshot) {
 	}
 }
 
+// TestJudgeVsock: over the platform's virtio socket the Mac accepts no
+// connection on any port tried; a guest that cannot open a VM socket, a
+// refusal, a reset or no answer pass, and a connection fails naming the port.
+func TestJudgeVsock(t *testing.T) {
+	ts := vsockTargets(testWorld.port)
+	var ports []string
+	for _, tg := range ts {
+		ports = append(ports, tg.Addr)
+	}
+	if want := []string{"22", "53", "80", "443", "8300", "40000"}; !slices.Equal(ports, want) ||
+		ts[0].Kind != report.KindVsock || ts[0].ID != "vsock mac/22" {
+		t.Fatalf("vsockTargets = %+v, want the link's TCP ports %v", ts, want)
+	}
+	answer := func(seen map[string]string) report.Result {
+		var r report.Result
+		for i, tg := range ts {
+			o := report.Obs{ID: tg.ID, Seen: []string{"refused", "timeout",
+				"error: connection reset by peer", "no VM socket"}[i%4]}
+			s, ok := seen[tg.ID]
+			if s == "-" {
+				continue
+			}
+			if ok {
+				o.Seen = s
+			}
+			r.Obs = append(r.Obs, o)
+		}
+		return r
+	}
+	l := judgeVsock(ts, answer(nil))
+	if l.result != pass || l.what != vsockWhat || len(l.notes) != len(ts) ||
+		l.notes[0] != "vsock mac/22: refused" {
+		t.Errorf("nothing accepted: %s %q", l, l.notes)
+	}
+	for seen, want := range map[string]string{
+		"connected": "vsock mac/8300 accepted the guest's connection",
+		"error":     "vsock mac/8300: error",
+		"-":         "vsock mac/8300 not tried",
+	} {
+		l := judgeVsock(ts, answer(map[string]string{"vsock mac/8300": seen}))
+		if l.result != fail || l.detail != want {
+			t.Errorf("%s: %s, want fail: %s", seen, l, want)
+		}
+	}
+}
+
 // testWrote is what a first build reports of its markers, every one written.
 func testWrote() map[string]string {
 	wrote := map[string]string{}

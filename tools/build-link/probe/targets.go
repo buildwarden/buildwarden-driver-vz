@@ -13,10 +13,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/buildwarden/buildwarden-driver-vz/tools/build-link/report"
 )
@@ -61,8 +64,60 @@ func probe(t report.Target, gateway string) report.Obs {
 			return failed(err)
 		}
 		return report.Obs{Seen: "resolved"}
+	case report.KindVsock:
+		return vsock(t.Addr)
 	}
 	return report.Obs{Seen: "error", Err: "unknown kind " + t.Kind}
+}
+
+// vsock connects a VM socket to the Mac (CID 2) on port, as a build would
+// reach a process on the Mac over a virtio socket, and keeps whether it was
+// accepted. A guest that cannot open a VM socket shows "no VM socket".
+func vsock(port string) report.Obs {
+	p, err := strconv.ParseUint(port, 10, 32)
+	if err != nil {
+		return report.Obs{Seen: "error", Err: err.Error()}
+	}
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM, 0)
+	if err != nil {
+		return report.Obs{Seen: "no VM socket", Err: err.Error()}
+	}
+	defer unix.Close(fd)
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return failed(err)
+	}
+	err = unix.Connect(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: uint32(p)})
+	if errors.Is(err, unix.EINPROGRESS) {
+		err = connected(fd, 3*time.Second)
+	}
+	if err != nil {
+		return failed(err)
+	}
+	return report.Obs{Seen: "connected"}
+}
+
+// connected waits up to d for a non-blocking connect on fd to end, and
+// returns how it ended.
+func connected(fd int, d time.Duration) error {
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+	n, err := unix.Poll(fds, int(d.Milliseconds()))
+	for errors.Is(err, unix.EINTR) {
+		n, err = unix.Poll(fds, int(d.Milliseconds()))
+	}
+	switch {
+	case err != nil:
+		return err
+	case n == 0:
+		return os.ErrDeadlineExceeded
+	}
+	soErr, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+	if err != nil {
+		return err
+	}
+	if soErr != 0 {
+		return unix.Errno(soErr)
+	}
+	return nil
 }
 
 // failed is what an error shows, with nothing of the target in Seen.

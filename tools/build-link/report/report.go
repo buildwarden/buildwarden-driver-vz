@@ -54,6 +54,10 @@ const (
 	KindGet = "get"
 	// KindResolve resolves the name Addr.
 	KindResolve = "resolve"
+	// KindVsock connects a VM socket (AF_VSOCK, a stream) to the Mac (CID
+	// 2) on the port Addr: the path a virtio socket gives the guest to a
+	// process on the Mac.
+	KindVsock = "vsock"
 )
 
 // Spec is the probe's instructions.
