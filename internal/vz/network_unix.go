@@ -3,6 +3,7 @@
 package vz
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -11,12 +12,22 @@ import (
 )
 
 // NewVirtualNetwork creates a Unix datagram socket pair for the isolated
-// link between the build VM and relay VM, addressed as link. Each FD will be
-// passed to a VZFileHandleNetworkDeviceAttachment.
+// link between the build VM and its relay, addressed as link. Both ends are
+// close-on-exec, so no process the driver starts inherits either: the relay
+// gets its end as fd 3 alone (TakeRelayEnd), and the build's end stays the
+// driver's, for Virtualization.framework (BuildSocketFD).
 func NewVirtualNetwork(link buildlink.Link) (*VirtualNetwork, error) {
-	// Create socket pair for the private link between relay and build VMs.
-	// SOCK_DGRAM preserves message boundaries (each message = one Ethernet frame).
+	// SOCK_DGRAM preserves message boundaries (each message = one Ethernet
+	// frame). macOS has no SOCK_CLOEXEC, so the pair is made and marked
+	// close-on-exec under ForkLock, as the standard library makes its own
+	// descriptors: a fork in between would otherwise inherit both ends.
+	syscall.ForkLock.RLock()
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fds[0])
+		syscall.CloseOnExec(fds[1])
+	}
+	syscall.ForkLock.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("creating socket pair: %w", err)
 	}
@@ -28,29 +39,32 @@ func NewVirtualNetwork(link buildlink.Link) (*VirtualNetwork, error) {
 	}, nil
 }
 
-// RelaySocket returns a duplicate of the relay end of the socket pair, for
-// the relay process to inherit. The caller closes it once the process has
-// started. The pair's own descriptors stay the VirtualNetwork's alone, for
-// Close: wrapping one of them in an *os.File would close it a second time
-// from the File's finalizer, after Close, by when the number may name an
-// unrelated file (an output being written).
-func (vn *VirtualNetwork) RelaySocket() (*os.File, error) {
-	fd, err := syscall.Dup(vn.RelaySocketFD)
-	if err != nil {
-		return nil, fmt.Errorf("duplicating the relay socket: %w", err)
+// TakeRelayEnd hands the relay's end of the socket pair to the caller, as
+// a file for the relay process to inherit (exec.Cmd.ExtraFiles), and the
+// VirtualNetwork gives it up: Close no longer closes it. The caller closes
+// the file once the relay has started, so that from then on the relay alone
+// holds that end. It can be taken once.
+func (vn *VirtualNetwork) TakeRelayEnd() (*os.File, error) {
+	if vn.RelaySocketFD < 0 {
+		return nil, errors.New("the relay's end of the socket pair was already taken")
 	}
-	syscall.CloseOnExec(fd)
-	return os.NewFile(uintptr(fd), "relay-socket"), nil
+	f := os.NewFile(uintptr(vn.RelaySocketFD), "relay-socket")
+	vn.RelaySocketFD = -1
+	return f, nil
 }
 
-// Close releases the socket pair file descriptors.
+// Close releases the socket pair file descriptors the VirtualNetwork still
+// holds: the build's end, and the relay's unless it was taken.
 func (vn *VirtualNetwork) Close() error {
 	var firstErr error
-	if err := syscall.Close(vn.BuildSocketFD); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	if err := syscall.Close(vn.RelaySocketFD); err != nil && firstErr == nil {
-		firstErr = err
+	for _, fd := range []*int{&vn.BuildSocketFD, &vn.RelaySocketFD} {
+		if *fd < 0 {
+			continue
+		}
+		if err := syscall.Close(*fd); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		*fd = -1
 	}
 	return firstErr
 }

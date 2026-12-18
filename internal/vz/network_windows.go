@@ -18,8 +18,8 @@ func NewVirtualNetwork(buildlink.Link) (*VirtualNetwork, error) {
 	return nil, checkPlatform()
 }
 
-// RelaySocket is unavailable on Windows (no socket pair was created).
-func (vn *VirtualNetwork) RelaySocket() (*os.File, error) { return nil, checkPlatform() }
+// TakeRelayEnd is unavailable on Windows (no socket pair was created).
+func (vn *VirtualNetwork) TakeRelayEnd() (*os.File, error) { return nil, checkPlatform() }
 
 // Close is a no-op on Windows (no socket pair was created).
 func (vn *VirtualNetwork) Close() error { return nil }

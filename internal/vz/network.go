@@ -24,6 +24,9 @@ import (
 //   - All communication (context, CA, artifacts, signals) goes through the
 //     relay's HTTP API over the socketpair
 //   - NAT guard: createMacOSVM refuses to combine socketpair + NAT
+//   - Both ends are close-on-exec: the relay inherits its end alone, as fd
+//     3, and once it has started no other process holds it; the build's
+//     end is the driver's alone, for Virtualization.framework
 type VirtualNetwork struct {
 	// BuildSocketFD is the file descriptor for the build VM's network device.
 	BuildSocketFD int
