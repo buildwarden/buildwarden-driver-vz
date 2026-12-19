@@ -398,42 +398,36 @@ func (d *Driver) startHostRelay(
 	cmd.Stdout = logOut
 	cmd.Stderr = logOut
 
-	// Pass the relay socketpair FD as ExtraFiles[0] → becomes fd 3 in child.
-	// The child inherits its own copy at Start, so the parent's is closed here.
-	relaySock, err := vnet.RelaySocket()
-	if err != nil {
+	if err := startWithRelayEnd(cmd, vnet); err != nil {
 		logFile.Close()
 		return nil, err
 	}
-	defer relaySock.Close()
-	cmd.ExtraFiles = []*os.File{relaySock}
-
-	if err := cmd.Start(); err != nil {
-		logFile.Close()
-		return nil, fmt.Errorf("starting relay process: %w", err)
-	}
-
 	return &RelayProcess{cmd: cmd, log: logFile}, nil
 }
 
-// bootBuildVM creates and starts the build VM (macOS).
-// Single network interface: private link to relay (sole network path).
-// No shared directory — warden-io is baked into the disk image and all
-// runtime communication goes through the relay's HTTP API.
+// startWithRelayEnd starts cmd, the relay, with the relay's end of vnet as
+// its fd 3 (ExtraFiles[0]), and closes the driver's copy once it has
+// started: from then on the relay alone holds that end, and, both ends being
+// close-on-exec, no other child of the driver holds either.
+func startWithRelayEnd(cmd *exec.Cmd, vnet *VirtualNetwork) error {
+	relaySock, err := vnet.TakeRelayEnd()
+	if err != nil {
+		return err
+	}
+	defer relaySock.Close()
+	cmd.ExtraFiles = []*os.File{relaySock}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("starting relay process: %w", err)
+	}
+	return nil
+}
+
+// bootBuildVM creates and starts the build VM (macOS) of buildVMConfig.
 func (d *Driver) bootBuildVM(
 	diskImage, auxStorage, platformDir string, vnet *VirtualNetwork, cpus, memoryMB int,
 ) (*VM, error) {
-	imgDir := platformDir
-
-	vm, err := NewMacOSVM(macOSVMConfig{
-		CPUs:               cpus,
-		MemoryMB:           memoryMB,
-		DiskImagePath:      diskImage,
-		AuxStoragePath:     auxStorage,
-		HardwareModelPath:  filepath.Join(imgDir, "hardware-model"),
-		MachineIDPath:      filepath.Join(imgDir, "machine-id"),
-		FileHandleSocketFD: vnet.BuildSocketFD,
-	})
+	vm, err := NewMacOSVM(buildVMConfig(diskImage, auxStorage, platformDir,
+		vnet.BuildSocketFD, cpus, memoryMB))
 	if err != nil {
 		return nil, err
 	}
@@ -441,6 +435,24 @@ func (d *Driver) bootBuildVM(
 		return nil, err
 	}
 	return vm, nil
+}
+
+// buildVMConfig is what a build asks of the VM constructor, on which the
+// build link's class rests (docs/guide.md, "The build link"): the build's
+// own disk and NVRAM clones, the image's platform files, which it only
+// reads, and the build's end of its socket pair as the only network device.
+// No shared directory and no NAT: warden-io is baked into the disk image and
+// all runtime communication goes through the relay's HTTP API.
+func buildVMConfig(disk, aux, platformDir string, buildFD, cpus, memoryMB int) macOSVMConfig {
+	return macOSVMConfig{
+		CPUs:               cpus,
+		MemoryMB:           memoryMB,
+		DiskImagePath:      disk,
+		AuxStoragePath:     aux,
+		HardwareModelPath:  filepath.Join(platformDir, "hardware-model"),
+		MachineIDPath:      filepath.Join(platformDir, "machine-id"),
+		FileHandleSocketFD: buildFD,
+	}
 }
 
 // checkPlatform refuses the driver unless this host and this build can run

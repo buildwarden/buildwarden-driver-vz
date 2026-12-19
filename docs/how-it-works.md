@@ -26,6 +26,16 @@ vz run (warden-driver-vz, one process per build):
         built for darwin/arm64, beside the driver, else the per-tree cache,
         else built): resolve it, verify it, copy it into the work directory
         as warden-relay-<id>, sign the copy ad hoc, start it
+    the build link is a socket pair made for the build, both ends
+        close-on-exec, so no child of the driver (codesign, a go build of
+        the relay) inherits either: the relay starts with its end as fd 3
+        and no other end; once it has started the driver closes its copy,
+        so the relay alone holds that end, and the driver alone the
+        build's, which is the build VM's only device to the network
+    the build VM: the build's clones of the disk and the NVRAM, the
+        image's platform files (read only), that end; no shared directory,
+        NAT or other device but the virtual Mac platform's own
+        (docs/guide.md, "The build link")
 
 vz reap <id> (warden clean, and warden after it kills a driver):
     no state file -> removed 0: run made nothing

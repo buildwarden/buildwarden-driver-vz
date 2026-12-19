@@ -3,6 +3,9 @@ package vz
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,5 +70,95 @@ func TestNewDoesNoHostLookup(t *testing.T) {
 	d := New()
 	if got, want := d.cache().CacheDir, DefaultCacheDir(); got != want {
 		t.Errorf("cache dir %s, want the default %s", got, want)
+	}
+}
+
+// What a build asks of the VM constructor, on which the build link's class
+// rests (docs/guide.md, "The build link"): its own clones of the disk and
+// the NVRAM in its work directory, the image's platform files, which no
+// build writes, and the build's end of its socket pair; no shared directory
+// and no NAT. Image prepare shares the constructor and asks for NAT.
+func TestBuildVMConfig(t *testing.T) {
+	imgDir, workDir := t.TempDir(), t.TempDir()
+	diskImage := filepath.Join(imgDir, "disk.img")
+	for _, f := range []string{diskImage, filepath.Join(imgDir, "aux-storage")} {
+		if err := os.WriteFile(f, []byte(filepath.Base(f)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// As Run does: the clones, then the VM of them on the build's end.
+	disk, aux, err := cloneBuildDisks(workDir, diskImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := buildVMConfig(disk, aux, filepath.Dir(diskImage), 7, 4, 8192)
+	want := macOSVMConfig{
+		CPUs:               4,
+		MemoryMB:           8192,
+		DiskImagePath:      filepath.Join(workDir, "build-disk.img"),
+		AuxStoragePath:     filepath.Join(workDir, "aux-storage"),
+		HardwareModelPath:  filepath.Join(imgDir, "hardware-model"),
+		MachineIDPath:      filepath.Join(imgDir, "machine-id"),
+		FileHandleSocketFD: 7,
+	}
+	if got != want {
+		t.Fatalf("the build VM's configuration is\n%+v\nwant\n%+v", got, want)
+	}
+	for clone, from := range map[string]string{disk: "disk.img", aux: "aux-storage"} {
+		if b, err := os.ReadFile(clone); err != nil || string(b) != from {
+			t.Errorf("%s is not a clone of the image's %s: %q, %v", clone, from, b, err)
+		}
+	}
+}
+
+// The build VM lists no socket device, so the virtual Mac platform's own
+// virtio socket (106b:1a0d in the guest) reaches no process on the Mac:
+// Virtualization.framework connects a guest's VM socket to the Mac only
+// through a socket device the VM's configuration lists
+// (VZVirtioSocketDeviceConfiguration), which a process on the Mac then
+// listens or connects on (docs/guide.md, "The build link"; q5). Pinned at
+// both ends: what the build can ask of the VM constructor has no field for
+// a socket device, and the constructor (vz_create_macos_vm) configures none.
+func TestBuildVMHasNoSocketDevice(t *testing.T) {
+	var fields []string
+	for f := range reflect.TypeFor[macOSVMConfig]().Fields() {
+		fields = append(fields, f.Name)
+	}
+	want := []string{"CPUs", "MemoryMB", "DiskImagePath", "AuxStoragePath",
+		"HardwareModelPath", "MachineIDPath", "SharedDirPath", "SharedDirTag",
+		"FileHandleSocketFD", "AttachNAT"}
+	if !slices.Equal(fields, want) {
+		t.Errorf("macOSVMConfig has the fields %v, want %v: a new one may add a "+
+			"device to the build VM; judge it against the build link's class, "+
+			"then update this test", fields, want)
+	}
+
+	src, err := os.ReadFile("vz_darwin_arm64.m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = "vz_result vz_create_macos_vm("
+	_, body, ok := strings.Cut(string(src), head)
+	if !ok {
+		t.Fatalf("vz_darwin_arm64.m has no %q", head)
+	}
+	body, _, ok = strings.Cut(body, "\n}\n")
+	if !ok {
+		t.Fatal("vz_create_macos_vm has no end")
+	}
+	// What the constructor does configure, so the test fails if it is moved
+	// rather than passing on a body it no longer reads.
+	for _, does := range []string{"config.storageDevices", "config.networkDevices",
+		"VZMacPlatformConfiguration"} {
+		if !strings.Contains(body, does) {
+			t.Fatalf("vz_create_macos_vm no longer sets %s: re-read what it configures", does)
+		}
+	}
+	for _, socket := range []string{"socketDevices", "VZVirtioSocketDevice",
+		"VZVirtioSocketListener"} {
+		if strings.Contains(body, socket) {
+			t.Errorf("vz_create_macos_vm names %s: the build VM must list no socket "+
+				"device (docs/guide.md, \"The build link\")", socket)
+		}
 	}
 }
