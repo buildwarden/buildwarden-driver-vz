@@ -44,7 +44,8 @@ vz run (warden-driver-vz, one process per build):
     wait up to 90 s for the relay's start line on the console, which has its
         address on the NAT -> the claim endpoint <address>:8301
     connect to it, again until it accepts, for up to 90 s, and send nothing;
-        "no route to host" to the end -> the Local Network error
+        "no route to host" and nothing else for 10 s, or at the end -> the
+        Local Network error
     the relay VM stops during either wait -> the build ends with how, and
         with its console's last lines
     report the relay to warden, which claims it; a relay VM that stops before

@@ -21,7 +21,8 @@ The vz driver runs builds in a macOS VM on Apple's Virtualization.framework,
 on an Apple Silicon Mac with macOS 13 or later. This repository holds the
 driver's command (`cmd/warden-driver-vz`), the driver (`internal/vz`), its
 image tooling (`tools/vz-image-prep`), the native proof of its build link
-(`tools/build-link`) and its documents. `warden` finds
+(`tools/build-link`), a native check's initramfs (`tools/relay-vm-size`) and
+its documents. `warden` finds
 `warden-driver-vz` on `PATH`, then beside itself. To build and run it from
 this repository, with Go 1.26 and the Xcode Command Line Tools
 (`xcode-select --install`), on an Apple Silicon Mac:

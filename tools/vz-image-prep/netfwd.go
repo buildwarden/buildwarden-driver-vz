@@ -1,4 +1,7 @@
-//go:build ignore
+//go:build netfwd
+
+// A tag of its own, not ignore: go mod tidy reads every file but one tagged
+// ignore, so this one keeps gvisor, which nothing else here imports, in go.mod.
 
 // vz-netfwd: Transparent TCP/UDP forwarder for macOS VZ VMs.
 // Provides internet access via socketpair WITHOUT TLS interception.

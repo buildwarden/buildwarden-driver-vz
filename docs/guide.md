@@ -252,8 +252,8 @@ The relay VM is the `linux-vm/v1` entry of a
 [buildwarden-relay](https://github.com/buildwarden/buildwarden-relay) release:
 a kernel and an initramfs whose one service is the relay. The driver runs one
 release unless you name another, the one `warden-driver-vz describe` prints as
-`relay_source`'s default. It downloads it once into `~/.cache/warden` and says
-so:
+`relay_source`'s default. It downloads it once into `~/Library/Caches/warden/relay`
+and says so:
 
 ```
 [warden] Downloading relay <version> from <source>
@@ -298,9 +298,11 @@ The files are copied into the build's work directory before they are checked,
 and the relay VM boots the copies.
 
 **`relay.log`**, in the build's output directory, is the relay VM's console:
-its kernel's lines and the relay's own. `-v` shows it as it comes. The build's
-claim token, which the kernel prints with its command line, is written as
-`<claim token>`.
+its kernel's lines and the relay's own. `-v` shows it as it comes. On most
+boots it lacks the kernel's first lines, among them its version, command line
+and memory: the kernel starts to write to its virtio console before that is
+ready, and what it writes until then is lost. Wherever the console has the
+build's claim token, it is written as `<claim token>`.
 
 ### When the relay VM does not start
 
@@ -318,7 +320,8 @@ address within 90 seconds ends it with `the relay VM printed no start line
 within 90 s; its console is in <output>/relay.log`.
 
 A Mac that keeps the app you started `warden` from off its local networks
-refuses every connection to the relay VM:
+refuses every connection to the relay VM. After 10 seconds of that the build
+ends with:
 
 ```
 [warden] ERROR: the relay VM has the address 192.168.64.7 on VZ's NAT, and this Mac refuses a connection to it: no route to host. The likely cause is macOS's Local Network privacy

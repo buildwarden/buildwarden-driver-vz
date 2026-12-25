@@ -88,8 +88,10 @@ type check struct {
 
 // onLinkPorts are what case 2 tries of each address on the link: the TCP
 // ports a relay serves and others, UDP and ICMP; gatewayPorts are those of
-// them the relay does not serve on the link. The ones it serves at its own
-// address are case 1's.
+// them the relay does not serve on the link. Of the ones it serves at its own
+// address, 53, 80, 443 and 8300, case 1 asks 8300 there, and the others only
+// by a name; tcp/53 it does not try. That nothing but the relay is behind them
+// rests on the socket pair and on the check of who holds its ends.
 func onLinkPorts(listener int) [][2]string {
 	p := strconv.Itoa(listener)
 	return [][2]string{{"tcp", "22"}, {"tcp", "53"}, {"tcp", "80"}, {"tcp", "443"},

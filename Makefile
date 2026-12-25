@@ -8,7 +8,7 @@ KIT := github.com/buildwarden/buildwarden
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 
-.PHONY: build sign test lint driver-conformance build-link tidy clean
+.PHONY: build sign test lint driver-conformance build-link relay-vm-size tidy clean
 
 # On an Apple Silicon Mac: dist/warden-driver-vz with cgo, signed with the
 # virtualization entitlement; and from the pin, without cgo, dist/warden for
@@ -85,6 +85,20 @@ build-link:
 	@echo "build-link runs only on an Apple Silicon Mac (vz builds); make test and make lint run on any host" >&2
 	@exit 2
 endif
+
+# For macos-vz's case 12 (AGENTS.md): in dist/relay-vm-size/release, a copy of
+# the relay release in the directory RELAY whose arm64 VM only prints its
+# kernel's log, which states the VM's memory and CPUs, and powers off.
+relay-vm-size:
+	@test -f "$(RELAY)/linux-vm_arm64_initramfs" || \
+		{ echo "make relay-vm-size needs RELAY=<a directory with a relay release>" >&2; exit 2; }
+	rm -rf dist/relay-vm-size
+	mkdir -p dist/relay-vm-size/root dist/relay-vm-size/release
+	cp "$(RELAY)"/* dist/relay-vm-size/release/
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/relay-vm-size/root/init \
+		./tools/relay-vm-size
+	cd dist/relay-vm-size/root && echo init | cpio -o -H newc \
+		> ../release/linux-vm_arm64_initramfs
 
 tidy:
 	go mod tidy

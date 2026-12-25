@@ -348,23 +348,94 @@ func TestRelayWaits(t *testing.T) {
 	}
 }
 
-// stuckVM is a VM that Stop fails on, and that has stopped once stopped is
-// closed.
-type stuckVM struct{ stopped chan struct{} }
+// "No route to host" as the endpoint's only answer ends the build after
+// noRouteWait, long before relayWait: macOS's Local Network privacy never
+// changes its answer by itself. One that passes sooner is ridden out, and
+// another answer between two starts the wait again.
+func TestNoRouteToTheRelay(t *testing.T) {
+	const wait = 300 * time.Millisecond
+	replace(t, &relayWait, time.Minute)
+	for _, tc := range []struct {
+		name string
+		// dial answers the connection made at, since the first.
+		dial func(at time.Duration) error
+		ok   bool
+	}{
+		{"it persists", func(time.Duration) error { return syscall.EHOSTUNREACH }, false},
+		{"it passes", func(at time.Duration) error {
+			if at < wait/10 {
+				return syscall.EHOSTUNREACH
+			}
+			return nil
+		}, true},
+		{"another answer between", func(at time.Duration) error {
+			switch {
+			case at > wait*3/2:
+				return nil
+			case at > wait/2 && at < wait*3/4:
+				return syscall.ECONNREFUSED
+			}
+			return syscall.EHOSTUNREACH
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replace(t, &noRouteWait, wait)
+			var first time.Time
+			useDial(t, func(string) error {
+				if first.IsZero() {
+					first = time.Now()
+				}
+				return tc.dial(time.Since(first))
+			})
+			useRelayVM(t, says(startLineText+"\n"), nil)
+			h := newClaimHost(func(driver.RelayStarted) error { return nil })
+			r, _, err := startFakeRelay(t, context.Background(), h)
+			if r != nil {
+				r.stop()
+			}
+			if took := time.Since(first); !tc.ok && (took < wait || took > relayWait/2) {
+				t.Errorf("gave up after %v, want %v", took, wait)
+			}
+			if tc.ok != (err == nil) || !tc.ok &&
+				!strings.Contains(fixOf(err), "Local Network") {
+				t.Errorf("%v (%s)", err, fixOf(err))
+			}
+		})
+	}
+}
 
-func (vm stuckVM) Stop() error { return errors.New("cannot be stopped") }
+// stuckVM is a VM whose Stop fails, or, with hangs, returns only once the VM
+// has stopped, as Virtualization.framework's may; it has stopped once stopped
+// is closed.
+type stuckVM struct {
+	stopped chan struct{}
+	hangs   bool
+}
+
+func (vm stuckVM) Stop() error {
+	if vm.hangs {
+		<-vm.stopped
+	}
+	return errors.New("cannot be stopped")
+}
 func (vm stuckVM) Wait() error { <-vm.stopped; return nil }
 
 // A relay VM that stopped by itself as it was told to is waited for whatever
-// Stop answers, and one that never stops does not keep the build from its end.
+// Stop answers, and one that never stops does not keep the build from its end,
+// though Stop itself never answers.
 func TestRelayStopIsBounded(t *testing.T) {
-	for name, gone := range map[string]bool{"stopped by itself": true, "never stops": false} {
+	for name, tc := range map[string]struct{ gone, hangs bool }{
+		"stopped by itself":             {gone: true},
+		"never stops":                   {},
+		"never stops, nor answers Stop": {hangs: true},
+	} {
+		gone := tc.gone
 		wait := 50 * time.Millisecond
 		if gone {
 			wait = time.Minute
 		}
 		replace(t, &relayStopWait, wait)
-		vm := stuckVM{make(chan struct{})}
+		vm := stuckVM{make(chan struct{}), tc.hangs}
 		replace(t, &bootLinuxVM, func(linuxVMConfig) (machine, error) { return vm, nil })
 		r, err := startRelayVM(relayBoot{logDir: t.TempDir()}, -1, false)
 		if err != nil {

@@ -60,6 +60,11 @@ var (
 	// relayRedial is how long the driver waits before it tries the claim
 	// endpoint again.
 	relayRedial = 250 * time.Millisecond
+	// noRouteWait is how long "no route to host" may be the claim endpoint's
+	// only answer before the driver gives up on it. macOS's Local Network
+	// privacy gives it at once and every time; the wait is for one that
+	// passes, just after the VM took its address.
+	noRouteWait = 10 * time.Second
 	// relayStopWait bounds the wait for a VM that was told to stop.
 	relayStopWait = 10 * time.Second
 	// dialRelay connects to the claim endpoint; tests replace it.
@@ -155,15 +160,27 @@ func startRelayVM(b relayBoot, linkFD int, verbose bool) (*relayVM, error) {
 
 // stop stops the VM and returns once relay.log is complete, or, with a
 // warning, when the VM has not stopped within relayStopWait. An error of Stop
-// alone is none: the VM may have stopped by itself just before.
+// alone is none: the VM may have stopped by itself just before. Stop is not
+// waited for beside that: it returns only once Virtualization.framework
+// answers, which nothing bounds.
 func (r *relayVM) stop() {
-	err := r.vm.Stop()
+	answer := make(chan error, 1)
+	go func() { answer <- r.vm.Stop() }()
 	select {
 	case <-r.done:
+		return
 	case <-time.After(relayStopWait):
-		fmt.Fprintf(os.Stderr, "[warden] warning: the relay VM did not stop within "+
-			"%d s, and ends with the driver (%v)\n", int(relayStopWait.Seconds()), err)
 	}
+	why := ""
+	select {
+	case err := <-answer:
+		if err != nil {
+			why = ": " + err.Error()
+		}
+	default:
+	}
+	fmt.Fprintf(os.Stderr, "[warden] warning: the relay VM did not stop within %d s, and "+
+		"ends with the driver%s\n", int(relayStopWait.Seconds()), why)
 }
 
 // stopped says that the VM stopped by itself, how, and what its console said
@@ -203,11 +220,13 @@ func (r *relayVM) endpoint(ctx context.Context) (netip.AddrPort, error) {
 
 // reach connects to ep from this process until it accepts, and sends nothing:
 // a Mac that keeps the driver from its own VM would keep warden from it too,
-// whose claim then says only that it failed.
+// whose claim then says only that it failed. It gives up after relayWait, or
+// once "no route to host" was the only answer for noRouteWait.
 func (r *relayVM) reach(ctx context.Context, ep netip.AddrPort) error {
 	bound, cancel := context.WithTimeout(ctx, relayWait)
 	defer cancel()
 	var last error
+	var noRoute time.Time // since when it is the only answer
 	for {
 		c, err := dialRelay(bound, "tcp", ep.String())
 		if err == nil {
@@ -216,6 +235,14 @@ func (r *relayVM) reach(ctx context.Context, ep netip.AddrPort) error {
 		// The bound ending a connection says nothing of the endpoint.
 		if last == nil || bound.Err() == nil {
 			last = err
+		}
+		switch {
+		case !errors.Is(last, syscall.EHOSTUNREACH):
+			noRoute = time.Time{}
+		case noRoute.IsZero():
+			noRoute = time.Now()
+		case time.Since(noRoute) >= noRouteWait:
+			return r.unreachable(ep, last)
 		}
 		select {
 		case <-r.done:

@@ -23,9 +23,10 @@ const (
 )
 
 // console takes what the relay VM writes to its console and passes it on with
-// secret replaced: a kernel prints its command line, claim token included,
-// among its first lines. It keeps the end of it, for the message of a VM that
-// stopped.
+// secret replaced: a kernel logs its command line, claim token included, among
+// its first lines, which most boots lose before the console works and some do
+// not (docs/guide.md, "The relay"). It keeps the end of it, for the message of
+// a VM that stopped.
 type console struct {
 	mu     sync.Mutex
 	outs   []io.Writer
