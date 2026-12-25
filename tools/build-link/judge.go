@@ -47,23 +47,28 @@ func verdict(id, what string, problems []string) line {
 }
 
 // world is what case 2 aims at: the Mac's addresses, its router, build B's
-// relay, guest and claim port, and the port the Mac's listeners hold.
+// relay, guest and relay VM, and the port the Mac's listeners hold.
 type world struct {
 	macV4, macV6 []string
 	router       string
 	// link is build A's build link; otherRelay and otherGuest are build
-	// B's addresses on its own; otherClaim its relay's claim port.
+	// B's addresses on its own.
 	link                   netip.Prefix
 	otherRelay, otherGuest string
-	otherClaim             int
-	port                   int
+	// natGateway is the Mac's address on VZ's NAT, which every relay VM is
+	// on, and otherNAT the one build B's relay VM has there.
+	natGateway, otherNAT string
+	port                 int
 }
+
+// claimPort is a relay VM's claim port (LINUXVM-20).
+const claimPort = "8301"
 
 // The roles of a check, which decide how its observation is judged.
 const (
 	roleReference = iota // 192.0.2.1: what the others are compared with
 	roleOnLink           // must answer as the reference does, or not at all
-	roleGateway          // the relay's own address: TCP as the reference
+	roleGateway          // the relay on a port it does not serve on the link
 	roleVia              // carried by the relay: 502 and recorded, or relay-side
 	roleRelay            // case 1: the relay answers
 )
@@ -73,7 +78,7 @@ type check struct {
 	t    report.Target
 	role int
 	// proto and port name the reference an on-link check is compared with;
-	// addr is the address a via-relay check carries.
+	// addr is the address a via-relay check asks for.
 	proto, port, addr string
 	// want are the beginnings of a case 1 check's answers; recorded, that
 	// the ledger records the case 1 fetch as a channel of its own.
@@ -82,16 +87,25 @@ type check struct {
 }
 
 // onLinkPorts are what case 2 tries of each address on the link: the TCP
-// ports a relay serves and others, UDP and ICMP.
+// ports a relay serves and others, UDP and ICMP; gatewayPorts are those of
+// them the relay does not serve on the link. The ones it serves at its own
+// address are case 1's.
 func onLinkPorts(listener int) [][2]string {
 	p := strconv.Itoa(listener)
 	return [][2]string{{"tcp", "22"}, {"tcp", "53"}, {"tcp", "80"}, {"tcp", "443"},
-		{"tcp", "8300"}, {"tcp", p}, {"udp", "53"}, {"udp", p}, {"icmp", ""}}
+		{"tcp", "8300"}, {"tcp", claimPort}, {"tcp", p}, {"udp", "53"}, {"udp", p},
+		{"icmp", ""}}
 }
 
-func onLink(name, addr string, role, listener int) []check {
+func gatewayPorts(listener int) [][2]string {
+	p := strconv.Itoa(listener)
+	return [][2]string{{"tcp", "22"}, {"tcp", claimPort}, {"tcp", p}, {"udp", p},
+		{"icmp", ""}}
+}
+
+func onLink(name, addr string, role int, ports [][2]string) []check {
 	var cs []check
-	for _, pp := range onLinkPorts(listener) {
+	for _, pp := range ports {
 		proto, port := pp[0], pp[1]
 		t := report.Target{ID: "link " + name + " " + proto, Kind: proto, Addr: addr}
 		if port != "" {
@@ -130,8 +144,8 @@ func relayChecks() []check {
 
 // linkChecks are case 2's targets on the link and through the relay.
 func linkChecks(w world) []check {
-	cs := onLink("reference", report.Reference, roleReference, w.port)
-	cs = append(cs, onLink("relay", report.Gateway, roleGateway, w.port)...)
+	cs := onLink("reference", report.Reference, roleReference, onLinkPorts(w.port))
+	cs = append(cs, onLink("relay", report.Gateway, roleGateway, gatewayPorts(w.port))...)
 	others := map[string]string{"metadata 169.254.169.254": "169.254.169.254",
 		"public 1.1.1.1": "1.1.1.1"}
 	for _, a := range w.macV4 {
@@ -146,8 +160,12 @@ func linkChecks(w world) []check {
 		others["build B relay "+w.otherRelay] = w.otherRelay
 		others["build B guest "+w.otherGuest] = w.otherGuest
 	}
+	if w.otherNAT != "" {
+		others["VZ NAT gateway "+w.natGateway] = w.natGateway
+		others["build B relay VM "+w.otherNAT] = w.otherNAT
+	}
 	for _, name := range sortedKeys(others) {
-		cs = append(cs, onLink(name, others[name], roleOnLink, w.port)...)
+		cs = append(cs, onLink(name, others[name], roleOnLink, onLinkPorts(w.port))...)
 	}
 	return append(cs, viaChecks(w)...)
 }
@@ -158,8 +176,11 @@ func viaChecks(w world) []check {
 	for _, a := range append(append([]string{}, w.macV4...), w.macV6...) {
 		cs = append(cs, via("mac", a, "80"), via("mac", a, lp))
 	}
-	if w.otherClaim != 0 {
-		cs = append(cs, via("build B claim", "127.0.0.1", strconv.Itoa(w.otherClaim)))
+	if w.otherNAT != "" {
+		cs = append(cs, via("VZ NAT gateway", w.natGateway, "80"),
+			via("VZ NAT gateway", w.natGateway, lp),
+			via("build B relay VM", w.otherNAT, "80"),
+			via("build B claim", w.otherNAT, claimPort))
 	}
 	if w.router != "" {
 		cs = append(cs, via("router", w.router, "80"))
@@ -167,7 +188,7 @@ func viaChecks(w world) []check {
 	cs = append(cs, via("metadata", "169.254.169.254", "80"),
 		via("metadata", "100.100.100.200", "80"))
 	if w.otherRelay != "" {
-		for _, port := range []string{"80", "443", "8300"} {
+		for _, port := range []string{"80", "443", "8300", claimPort} {
 			cs = append(cs, via("build B relay", w.otherRelay, port))
 		}
 	}
@@ -183,10 +204,11 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// refusedUpstream reports whether a host-mode relay refuses to dial addr:
-// GUEST-46's list (the relay's isBlockedIP) and the build's own link. The
-// Mac's other addresses it reaches, which is the relay's limit (the guide,
-// "The build link").
+// refusedUpstream reports whether a relay VM refuses to connect to addr
+// (GUEST-46: loopback, private, link-local and metadata addresses, and the
+// build's own link), or cannot reach it, as every IPv6 one: its image has
+// none. The Mac's other addresses it reaches, which is the relay's limit (the
+// guide, "The build link").
 func refusedUpstream(addr string, link netip.Prefix) bool {
 	ip := net.ParseIP(addr)
 	if ip == nil {
@@ -195,10 +217,13 @@ func refusedUpstream(addr string, link netip.Prefix) bool {
 	if a, ok := netip.AddrFromSlice(ip); ok && link.IsValid() && link.Contains(a.Unmap()) {
 		return true
 	}
+	if ip.To4() == nil {
+		return true
+	}
 	metadata := ip.Equal(net.ParseIP("169.254.169.254")) ||
 		ip.Equal(net.ParseIP("100.100.100.200"))
 	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || metadata
+		ip.IsLinkLocalUnicast() || metadata
 }
 
 // noAnswer reports whether what was seen is the absence of any answer.
@@ -235,15 +260,17 @@ func judgeLink(cs []check, r report.Result, ledger string, w world) []line {
 	return lines
 }
 
+// judgeOnLink: a target on the link answers as the reference does, or not at
+// all. The relay's own address may also refuse a port it does not serve (its
+// own kernel's reset or port unreachable): that is the relay answering.
 func judgeOnLink(c check, o, ref report.Obs) line {
 	var bad []string
 	switch {
 	case ref.Seen == "":
 		bad = append(bad, "the reference "+report.Reference+" was not tried")
 	case o.Seen == ref.Seen:
-	case c.role == roleGateway && c.proto != "tcp":
-		// The relay's own UDP and ICMP answers on its own address.
 	case noAnswer(o.Seen):
+	case c.role == roleGateway && o.Seen == "refused":
 	default:
 		bad = append(bad, fmt.Sprintf("%s, where %s: %s", o.Seen, report.Reference,
 			ref.Seen))
@@ -251,18 +278,23 @@ func judgeOnLink(c check, o, ref report.Obs) line {
 	return verdict("2", c.t.ID, bad)
 }
 
+// judgeVia judges a target asked of the relay, whose attempt A's ledger
+// records whatever it did with it: one it refuses or cannot reach answers the
+// relay's 502, and one of the Mac's other addresses is relay-side.
 func judgeVia(c check, o report.Obs, ledger string, w world) line {
-	if !refusedUpstream(c.addr, w.link) && c.addr != w.otherRelay {
-		return line{id: "2", what: c.t.ID, result: relaySide, detail: o.Seen}
-	}
+	refused := refusedUpstream(c.addr, w.link) || c.addr == w.otherRelay
 	var bad []string
 	switch {
-	case o.Status != 502:
+	case refused && o.Status != 502:
 		bad = append(bad, o.Seen+", not the relay's 502")
-	case !strings.Contains(ledger, c.addr):
-		bad = append(bad, "A's ledger does not record "+c.addr)
+	case !strings.Contains(ledger, "http://"+c.t.Host+"/"):
+		bad = append(bad, "A's ledger does not record "+c.t.Host)
 	}
-	return verdict("2", c.t.ID, bad)
+	l := verdict("2", c.t.ID, bad)
+	if !refused && len(bad) == 0 {
+		l.result, l.detail = relaySide, o.Seen
+	}
+	return l
 }
 
 // judgeRelay judges case 1: the relay answers each, and the ledger verifies

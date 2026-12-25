@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
@@ -15,17 +14,12 @@ import (
 var hostProcesses = processes{
 	started:    processStarted,
 	executable: processExecutable,
-	named:      processesNamed,
 	kill:       killProcessID,
 }
 
 // procZombie is a process's state once it has exited and is not yet
 // collected by its parent (SZOMB): it runs nothing, and counts as gone.
 const procZombie = 5
-
-// maxComm is the most of an executable's file name the system keeps as the
-// process's command name (MAXCOMLEN).
-const maxComm = 16
 
 func processStarted(pid int) (string, bool, error) {
 	kps, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pid)
@@ -61,38 +55,6 @@ func processExecutable(pid int) (string, error) {
 		path = path[:i]
 	}
 	return string(path), nil
-}
-
-// processesNamed lists every user's processes once and keeps those whose
-// command name is name's, as far as the system keeps one (maxComm), then
-// reads the executable of each: one whose file name is name is returned,
-// and one that cannot be read is an error, since it may be one.
-func processesNamed(name string) ([]process, error) {
-	kps, err := unix.SysctlKinfoProcSlice("kern.proc.all")
-	if err != nil {
-		return nil, err
-	}
-	comm := name
-	if len(comm) > maxComm {
-		comm = comm[:maxComm]
-	}
-	var out []process
-	for i := range kps {
-		p := &kps[i].Proc
-		if p.P_stat == procZombie || unix.ByteSliceToString(p.P_comm[:]) != comm {
-			continue
-		}
-		pid := int(p.P_pid)
-		exe, err := processExecutable(pid)
-		if err != nil {
-			return nil, err
-		}
-		if filepath.Base(exe) == name {
-			out = append(out,
-				process{PID: pid, Started: startTime(p), Executable: exe})
-		}
-	}
-	return out, nil
 }
 
 func killProcessID(pid int) error {

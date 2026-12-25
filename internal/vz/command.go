@@ -35,7 +35,8 @@ func Command() *drivercmd.Driver {
 			Vendor: "buildwarden", BugURL: BugURL,
 			Capabilities: drivercmd.Capabilities{VM: true, Keep: "stopped",
 				Containerfile: "ignore", GuestOS: []string{"darwin"},
-				ImageOS: []string{imageOS}, DefaultImageOS: imageOS},
+				ImageOS: []string{imageOS}, DefaultImageOS: imageOS,
+				RelayShapes: []string{relayEntry}},
 			Settings: Settings},
 		Preflight: preflight,
 		Run:       run,
@@ -53,16 +54,24 @@ func preflight(_ context.Context, start *driver.Start) error {
 	if err != nil {
 		return err
 	}
-	return New().Preflight(req)
+	d := New()
+	if d.relay, err = relaySettings(start.Settings); err != nil {
+		return err
+	}
+	return d.Preflight(req)
 }
 
-// run is the build (Driver.Run), with start.verbose echoing the relay's log.
+// run is the build (Driver.Run), with start.verbose echoing the relay VM's
+// console.
 func run(ctx context.Context, start *driver.Start, host driver.Host) ([]string, error) {
 	req, err := requestOf(start)
 	if err != nil {
 		return nil, err
 	}
 	d := New()
+	if d.relay, err = relaySettings(start.Settings); err != nil {
+		return nil, err
+	}
 	d.Verbose = start.Verbose
 	return d.Run(ctx, req, start, host)
 }
@@ -123,8 +132,9 @@ func vmSettings(vm *driver.StartVM) (sharedVM, error) {
 
 // doctor reports the build link and its source, whether a host interface
 // overlaps it and the prepared image's launcher stamp; then checks the
-// platform, whose refusal is the command's error; then reports the relay's
-// resolvers (DRV-25). warden prints ok after it when nothing blocks.
+// platform and the relay's keys, with nothing downloaded, whose refusal is the
+// command's error; then reports the relay's resolvers (DRV-25). warden prints
+// ok after it when nothing blocks.
 func doctor(_ context.Context, req *drivercmd.DoctorRequest) (bool, error) {
 	vm, err := vmSettings(req.VM)
 	if err != nil {
@@ -133,7 +143,11 @@ func doctor(_ context.Context, req *drivercmd.DoctorRequest) (bool, error) {
 	out := stdoutOf(req.Streams)
 	link := vm.link.OrDefault()
 	blocked := driver.ReportBuildLink(out, link, vm.linkSource, LauncherStamps())
-	if err := checkPlatform(); err != nil {
+	d := New()
+	if d.relay, err = relaySettings(req.Settings); err != nil {
+		return false, err
+	}
+	if err := d.checkHost(); err != nil {
 		return false, err
 	}
 	if driver.ReportResolvers(out, Resolvers, link, vm.dns) {

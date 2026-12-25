@@ -11,6 +11,7 @@ package vz
 */
 import "C"
 import (
+	"errors"
 	"fmt"
 	"unsafe"
 )
@@ -19,46 +20,23 @@ import (
 // bindings. checkPlatform refuses the driver when it is false.
 const hasBindings = true
 
-// createLinuxVM creates a Linux VM (used for the relay).
+// createLinuxVM creates the relay VM.
 func createLinuxVM(cfg linuxVMConfig) (unsafe.Pointer, error) {
 	cKernel := C.CString(cfg.KernelPath)
 	defer C.free(unsafe.Pointer(cKernel))
-
-	var cInitrd *C.char
-	if cfg.InitrdPath != "" {
-		cInitrd = C.CString(cfg.InitrdPath)
-		defer C.free(unsafe.Pointer(cInitrd))
-	}
-
-	var cCmdline *C.char
-	if cfg.Cmdline != "" {
-		cCmdline = C.CString(cfg.Cmdline)
-		defer C.free(unsafe.Pointer(cCmdline))
-	}
-
-	var cSharedPath, cSharedTag *C.char
-	if cfg.SharedDirPath != "" {
-		cSharedPath = C.CString(cfg.SharedDirPath)
-		defer C.free(unsafe.Pointer(cSharedPath))
-		cSharedTag = C.CString(cfg.SharedDirTag)
-		defer C.free(unsafe.Pointer(cSharedTag))
-	}
-
-	attachNAT := C.int(0)
-	if cfg.AttachNAT {
-		attachNAT = 1
-	}
+	cInitrd := C.CString(cfg.InitrdPath)
+	defer C.free(unsafe.Pointer(cInitrd))
+	cCmdline := C.CString(cfg.Cmdline)
+	defer C.free(unsafe.Pointer(cCmdline))
 
 	result := C.vz_create_linux_vm(
 		C.int(cfg.CPUs),
-		C.uint64_t(cfg.MemoryMB*1024*1024),
+		C.uint64_t(cfg.MemoryMB)*1024*1024,
 		cKernel,
 		cInitrd,
 		cCmdline,
-		cSharedPath,
-		cSharedTag,
-		C.int(cfg.FileHandleSocketFD),
-		attachNAT,
+		C.int(cfg.LinkFD),
+		C.int(cfg.ConsoleFD),
 	)
 
 	if result.error != nil {
@@ -139,6 +117,24 @@ func stopVM(handle unsafe.Pointer) error {
 	return nil
 }
 
+// waitVM returns once the started VM has stopped, on its own or by stopVM: nil
+// when it powered off or was stopped, else Virtualization.framework's reason.
+func waitVM(handle unsafe.Pointer) error {
+	errStr := C.vz_wait_vm(handle)
+	if errStr != nil {
+		err := errors.New(C.GoString(errStr))
+		C.free(unsafe.Pointer(errStr))
+		return err
+	}
+	return nil
+}
+
+// vmLimits are the most CPUs and memory, in MiB rounded down, that
+// Virtualization.framework gives a VM on this Mac.
+func vmLimits() (cpus, memoryMiB int, err error) {
+	return int(C.vz_max_cpus()), int(C.vz_max_memory() >> 20), nil
+}
+
 func vmState(handle unsafe.Pointer) int {
 	return int(C.vz_vm_state(handle))
 }
@@ -186,31 +182,4 @@ func restoreIPSW(
 		return err
 	}
 	return nil
-}
-
-// Config types for the cgo bridge
-
-type linuxVMConfig struct {
-	CPUs               int
-	MemoryMB           int
-	KernelPath         string
-	InitrdPath         string
-	Cmdline            string
-	SharedDirPath      string
-	SharedDirTag       string
-	FileHandleSocketFD int // -1 to skip
-	AttachNAT          bool
-}
-
-type macOSVMConfig struct {
-	CPUs               int
-	MemoryMB           int
-	DiskImagePath      string
-	AuxStoragePath     string
-	HardwareModelPath  string
-	MachineIDPath      string
-	SharedDirPath      string
-	SharedDirTag       string
-	FileHandleSocketFD int
-	AttachNAT          bool
 }

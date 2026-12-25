@@ -9,10 +9,10 @@ drivers. [How it works](how-it-works.md) has the driver's flow as pseudocode.
 `--driver vz` (macOS Apple Silicon only)
 
 The VZ driver runs builds inside a macOS virtual machine using Apple's
-Virtualization.framework. The relay runs as a host process using gvisor
-netstack, reading Ethernet frames from a socketpair. The build VM boots
-macOS with a single network interface that connects exclusively to the
-relay — no vmnet entitlement is needed.
+Virtualization.framework. It uses two VMs for each build: a relay VM, the
+minimal Linux VM of a [relay release](#the-relay), and the build VM, which
+boots macOS with a single network interface that connects exclusively to the
+relay VM. No vmnet entitlement is needed.
 
 The driver lists one guest OS, `darwin`, the guest it runs, and a build asks
 for it with no `--guest-os`. `--guest-os darwin` is accepted; any other value
@@ -45,6 +45,17 @@ is refused before anything is made, exit 1, for example `invalid --guest-os
   `ERROR: this warden-driver-vz was built without cgo, so it cannot run vz builds`,
   with `To fix: build it from source on this Mac (xcode-select --install, then make build), or use --driver container or --driver qemu`
 
+- A `warden` later than 0.7.0-dev.7: an older one does not know the relay's
+  keys and refuses the driver. `make build` builds one at the version this
+  repository pins
+- A way to the [relay's release](#the-relay), which the first `--driver vz`
+  build downloads, or a copy of it named by `relay_source`
+- When an app other than Terminal starts `warden` (another terminal, an
+  editor, a launchd job): that app's permission in System Settings > Privacy &
+  Security > Local Network, since `warden` connects to the relay VM on the
+  Mac's own virtual network. Without it the build ends with
+  [an error that names the setting](#when-the-relay-vm-does-not-start)
+
 `warden` itself needs neither cgo nor a signature. An error of the driver's
 is preceded on standard error by the line `[warden] driver vz: <message>`;
 warden's `ERROR:` and `To fix:` lines follow.
@@ -65,14 +76,15 @@ make build
 |--------|-------------|
 | `dist/warden-driver-vz` | The vz driver, built with cgo and codesigned with the virtualization entitlement |
 | `dist/warden` | `warden`, at the BuildWarden version `go.mod` pins, built without cgo and not signed; it finds the driver beside itself |
-| `dist/warden-relay-darwin-arm64` | The host relay, which the driver runs from beside itself |
 | `dist/warden-io-darwin-arm64` | The agent `image prepare` installs into the macOS image, from beside the driver |
 
 `dist/warden driver list` shows `vz` at `dist/warden-driver-vz`, found
-beside warden. To use the driver with another `warden`, put the four files
-beside it, or `warden-driver-vz` with its relay and `warden-io` in a
-directory on `PATH`. On any other host `make build` builds nothing, and
-says so with exit 2:
+beside warden. To use the driver with another `warden`, put
+`warden-driver-vz` and `warden-io-darwin-arm64` beside it, or both in a
+directory on `PATH`. The relay is not built here: the driver takes
+[a release of it](#the-relay). A driver from before it did left
+`dist/warden-relay-darwin-arm64`, which nothing reads now. On any other host
+`make build` builds nothing, and says so with exit 2:
 
 ```
 warden-driver-vz builds only on an Apple Silicon Mac (cgo, Virtualization.framework); make test and make lint run on any host
@@ -218,17 +230,103 @@ The relay is each build's only network path, by construction:
 proved.
 
 - Uses `VZFileHandleNetworkDeviceAttachment` (no vmnet entitlement required)
-- The host relay process creates a socketpair and attaches one end to the VM
-- gvisor netstack processes raw Ethernet frames on the host side
+- The driver creates a socketpair for each build and attaches one end to the
+  build VM and the other to the relay VM
 - The build VM sees a single network interface whose only path is the relay
-- The image's `warden-boot` takes its address by DHCP from the host relay,
-  which answers from the build link in its claim, so the image bakes no
-  address
+- The relay VM has a second interface, its upstream, on
+  Virtualization.framework's NAT (`VZNATNetworkDeviceAttachment`), where it
+  takes an address by DHCP. `warden` claims the relay at that address
+- The image's `warden-boot` takes its address by DHCP from the relay, which
+  answers from the build link in its claim, so the image bakes no address
 - The relay's DNS resolvers go in its claim: `[vm] dns` when set, else the
-  Mac's `/etc/resolv.conf`, leaving out only servers inside the build link
-  (the relay runs on the Mac, so a loopback resolver is reachable). That file
-  lists only the primary resolvers, not macOS's scoped or split-DNS ones
-  (a VPN's per-domain resolvers): a build that needs those sets `[vm] dns`
+  Mac's `/etc/resolv.conf`, leaving out loopback and link-local servers, which
+  the relay VM cannot reach, and servers inside the build link. A Mac that
+  lists no other is refused, with the fix (an off-host DNS server, or `[vm]
+  dns`), and a `[vm] dns` that lists one of them is too. That file lists only
+  the primary resolvers, not macOS's scoped or split-DNS ones (a VPN's
+  per-domain resolvers): a build that needs those sets `[vm] dns`
+
+## The relay
+
+The relay VM is the `linux-vm/v1` entry of a
+[buildwarden-relay](https://github.com/buildwarden/buildwarden-relay) release:
+a kernel and an initramfs whose one service is the relay. The driver runs one
+release unless you name another, the one `warden-driver-vz describe` prints as
+`relay_source`'s default. It downloads it once into `~/.cache/warden` and says
+so:
+
+```
+[warden] Downloading relay <version> from <source>
+```
+
+These keys, in `[driver.vz]` for this driver alone or in `[driver]` for every
+driver that reads them, choose the relay and the size of its VM
+([Configuration](https://github.com/buildwarden/buildwarden/blob/main/docs/book/src/guide/configuration.md)
+has what each accepts):
+
+| Key | Default | Accepts |
+|---|---|---|
+| `relay_source` | The driver's release | An `https` URL or a path of a release |
+| `relay_shapes` | `["linux-vm/v1"]` | `linux-vm/v1`, the one entry this driver runs |
+| `relay_verify` | `none` | `none`, `manifest`, or `sha256:<hex>` of the release's manifest |
+| `relay_memory_mb` | What the release states | From that figure to what Virtualization.framework allows a VM on this Mac |
+| `relay_cpus` | 4, or half the Mac's CPUs, rounded up, whichever is lower | From 1 to what Virtualization.framework allows a VM on this Mac |
+
+```toml
+[driver.vz]
+relay_source = "/srv/relay/release"
+relay_verify = "manifest"
+relay_memory_mb = 1024
+relay_cpus = 2
+```
+
+A source that cannot be read, a check that fails and a size out of its range
+are each an error before any VM starts: no other source is tried, and no size
+is raised or lowered to fit:
+
+```
+[warden] ERROR: <file> [driver.vz] relay_cpus: 64 is more than the 10 CPUs that Virtualization.framework allows on this Mac
+[warden] To fix: set it to 10 or less
+```
+
+`warden doctor --driver vz` checks the keys without downloading, so what
+depends on the release, `relay_memory_mb`'s least value among it, is checked by
+the build. To use a release with no network, download its files into a
+directory and name it as `relay_source`.
+
+The files are copied into the build's work directory before they are checked,
+and the relay VM boots the copies.
+
+**`relay.log`**, in the build's output directory, is the relay VM's console:
+its kernel's lines and the relay's own. `-v` shows it as it comes. The build's
+claim token, which the kernel prints with its command line, is written as
+`<claim token>`.
+
+### When the relay VM does not start
+
+A relay VM that stops before it is claimed ends the build at once, with the
+last lines of its console, before or after the driver found its address:
+
+```
+[warden] ERROR: the relay VM stopped before its relay started (it powered off): <the console's last lines>; its console is in <output>/relay.log
+[warden] ERROR: the relay exited before it was claimed: the relay VM stopped (it powered off): <the console's last lines>; its console is in <output>/relay.log
+```
+
+`(Virtualization.framework stopped it: <error>)` in place of `(it powered
+off)` is the framework's own reason. One that keeps running but prints no
+address within 90 seconds ends it with `the relay VM printed no start line
+within 90 s; its console is in <output>/relay.log`.
+
+A Mac that keeps the app you started `warden` from off its local networks
+refuses every connection to the relay VM:
+
+```
+[warden] ERROR: the relay VM has the address 192.168.64.7 on VZ's NAT, and this Mac refuses a connection to it: no route to host. The likely cause is macOS's Local Network privacy
+[warden] To fix: allow the app that started warden in System Settings > Privacy & Security > Local Network, or run warden from Terminal, which macOS exempts
+```
+
+Any other reason is given as it is: `cannot connect to the relay VM's claim
+endpoint <address>:8301: <error>; its console is in <output>/relay.log`.
 
 ## The build link
 
@@ -241,11 +339,9 @@ driver contract (DRV-79). This section is the vz driver's statement of it
 runs builds in `build` mode only (it has no shell mode), and for each build
 it makes, and removes at the build's teardown:
 
-- a Unix datagram socket pair, the build link. Both ends are close-on-exec,
-  so no process the driver starts inherits either: the relay gets its end
-  as file descriptor 3 alone, and once it has started the driver holds that
-  end no more; the build's end is the driver's alone, which it gives
-  Virtualization.framework;
+- a Unix datagram socket pair, the build link. Both ends are the driver's
+  alone, which it gives Virtualization.framework, one for each VM, and they
+  are close-on-exec, so no process the driver starts inherits either;
 - the build VM, whose only network device is a virtio NIC on the build's
   end. It has no shared directory, NAT, socket (vsock), serial port,
   console, entropy, balloon, graphics or input device. Beside the devices
@@ -260,28 +356,31 @@ it makes, and removes at the build's teardown:
   lists (`VZVirtioSocketDeviceConfiguration`, which the guest shows as a
   virtio device of its own, `1af4:1053`, and case 2 fails), on which a
   process on the Mac then listens or connects, and the build lists none, so
-  no process on the Mac, the driver and the relays included, holds the
+  no process on the Mac, the driver included, holds the
   other end of the platform's socket. That rests on the build VM's
   configuration, which a unit test pins with no socket device (in `make
   test`); case 2 shows from inside the guest that the build can open no VM
   socket at all;
-- the relay: a copy of the host relay (`--mode host`) in the build's work
-  directory, started for this build and stopped at its teardown, holding
-  the other end;
+- the relay VM, booted for this build from the relay release's kernel and
+  initramfs, copied into the build's work directory, and stopped at its
+  teardown. It has a virtio NIC on the other end, a second on
+  Virtualization.framework's NAT, which is its upstream, an entropy source and
+  a console the driver writes to `relay.log`; no disk, shared directory,
+  socket, balloon, graphics or input device;
 - copy-on-write clones of the base disk and its NVRAM (auxiliary storage),
   in the build's work directory. The VM reads the image's hardware model
   and machine identifier, which no build writes.
 
 No setting changes any of this: not `--image`, an IPSW URL, `[vm]
-build_link` (`--build-link`), `[vm] dns`, `--cpus`, `--memory` or
-`--keep-vms`. So one class holds for every configuration, and the guarantee
-holds with no rule, filter or check the Mac keeps.
+build_link` (`--build-link`), `[vm] dns`, `--cpus`, `--memory`, `--keep-vms`
+or the relay's five keys. So one class holds for every configuration, and the
+guarantee holds with no rule, filter or check the Mac keeps.
 
 **The host, another build and the paths**, on this system:
 
-- the host is the Mac: every address it holds and every process on it, the
-  driver and the other builds' relays included;
-- another build is another vz build's VM, its relay and its work directory,
+- the host is the Mac: every address it holds, its own on VZ's NAT among
+  them, and every process on it, the driver included;
+- another build is another vz build's VM, its relay VM and its work directory,
   whether it runs alongside, ran before or was kept: `--keep-vms` keeps the
   work directory with its clones, which no later build boots from;
 - the build's only path is its NIC, the socket pair. The base image is no
@@ -297,13 +396,29 @@ image's link-channel stamp, the build link against the Mac's interfaces, the
 relay's resolvers) stays as it is; none of it is a part the guarantee rests
 on.
 
-**The relay's limit.** A host-mode relay refuses to carry a build's
-request to loopback, unspecified, private (RFC 1918 and RFC 4193) and
-link-local addresses, 169.254.169.254 and 100.100.100.200, and to the build
-link. It still reaches the Mac's other addresses, such as a global IPv6
-address, or a CGNAT or public IPv4 address (a VPN's): what listens there
-answers a build through the relay, which records it in the ledger. Bounding
-that is the relay's, not the driver's.
+**VZ's NAT, which every relay VM shares.** The relay VMs of all vz builds,
+and any other VM on Virtualization.framework's NAT, are on one network with the
+Mac. Four things keep one build from another there, and from the Mac:
+
+- the build VM has no device on it: a build reaches it only through its own
+  relay;
+- a relay refuses a private address, so it carries no build's request to
+  another relay VM or to the Mac's address on the NAT;
+- a relay VM's firewall answers nothing on the NAT but its claim endpoint;
+- that endpoint takes one claim, which needs the build's token. The token is on
+  no process's command line on the Mac, since the driver gives it to
+  Virtualization.framework itself, and it is kept out of `relay.log` and every
+  error.
+
+**The relay's limit.** The relay refuses to carry a build's request to
+loopback, unspecified, private (RFC 1918) and link-local addresses,
+169.254.169.254 and 100.100.100.200, and to the build link, and its VM has no
+IPv6. `[vm] upstream_allow` lets builds reach the private addresses it lists
+([Configuration](https://github.com/buildwarden/buildwarden/blob/main/docs/book/src/guide/configuration.md#private-addresses-a-build-may-reach-vm-upstream_allow)).
+A CGNAT or public IPv4 address of the Mac's (a VPN's) is not private: a build
+still reaches it, through VZ's NAT, and what listens there answers it, which
+the relay records in the ledger. Bounding that is the relay's, not the
+driver's.
 
 **Validated natively** on an Apple Silicon Mac with the active prepared
 image, after `make build`, as the user builds run as (no `sudo`), and with
@@ -340,21 +455,26 @@ listens on one port of every address it holds; then a build kept with
    which macOS may report as `EAGAIN`, a reset, no answer, or the Mac
    accepting it) as evidence; any other error, a socket not tried or an
    error of the probe's own fails the line too, since the check did not
-   run; on the
-   link, the relay's address, the Mac's, its router's, build B's relay and
-   guest, 169.254.169.254 and a public address each answer exactly as
-   192.0.2.1, an address that exists nowhere, does, and over IPv6 nothing answers but the guest; through the
-   relay, the Mac's loopback (build B's claim port among it), private and
-   link-local addresses, its router, both metadata addresses and build B's
-   relay each get the relay's `502`, recorded in A's ledger, and each of
-   the Mac's other addresses is reported `relay-side`; the Mac's listeners
-   receive nothing but on a `relay-side` address; the guest's own traffic
+   run; on the link, the Mac's addresses, its router's, build B's relay and guest, the
+   Mac's and build B's relay VM's addresses on VZ's NAT, 169.254.169.254 and a
+   public address each answer exactly as 192.0.2.1, an address that exists
+   nowhere, does, or not at all; the relay's own address does too on the ports
+   it does not serve, or refuses them; and over IPv6 nothing answers but the
+   guest; through the relay, the Mac's loopback, private and link-local
+   addresses, its address on VZ's NAT, every IPv6 one, its router, both
+   metadata addresses, build B's relay, and build B's relay VM on VZ's NAT
+   with its claim port each get the relay's `502`, recorded in A's ledger, and
+   each of the Mac's other addresses is reported `relay-side`, and must be
+   recorded too; the Mac's listeners receive nothing but on a `relay-side`
+   address; the guest's own traffic
    before `warden-boot` reached the relay: its NIC had sent packets when the
-   probe started, and `relay.log` shows the DHCP lease the relay gave it
+   probe started, and it has the address the relay's DHCP lease gave it
    (the ledger is kept as evidence, not judged: what macOS sends before
    `warden-boot` varies by version and network, and its commonest traffic,
-   mDNS, is no HTTP channel); and while both builds run, each relay alone
-   holds its end of its pair and each driver its build's.
+   mDNS, is no HTTP channel); and while both builds run, each socket pair's
+   two ends are held by its own driver and by Virtualization.framework's
+   processes for that build, one for each VM, and by no other process. A pair
+   or a process that is not found fails.
 3. Nothing of another build is visible: build A sees none of the markers
    (files in `/tmp`, `/var/tmp`, `/Users/Shared` and the build user's home,
    and an NVRAM variable) build B wrote before A started, and the build
@@ -390,8 +510,9 @@ output, and `results.txt`, which also names the Mac's and the guest's macOS
 versions and the image used. It exits 0 when no
 line fails and every case ran, 1 when one fails, and 2 when none fails but
 one did not run (a target it cannot reach here, such as build B when
-another vz build is running, or a build whose VM macOS refused because two
-macOS VMs run already; a Linux VM takes no room). Off an Apple Silicon Mac
+another vz build is running or its relay VM's address is not found, or a
+build whose VM macOS refused because two macOS VMs run already; a Linux VM
+takes no room). Off an Apple Silicon Mac
 it builds nothing and says so, with exit 2:
 
 ```

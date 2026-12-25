@@ -45,8 +45,6 @@ type processes struct {
 	started func(pid int) (started string, found bool, err error)
 	// executable is the path of the file the process pid runs.
 	executable func(pid int) (string, error)
-	// named are the live processes whose executable's file name is name.
-	named func(name string) ([]process, error)
 	// kill sends SIGKILL to pid; a process already gone is no error.
 	kill func(pid int) error
 }
@@ -77,14 +75,14 @@ func reap(_ context.Context, req *drivercmd.ReapRequest) (int, error) {
 }
 
 // reapBuild removes what the build id left, in this order: its surviving
-// run process, which holds the VM, when the process the state file names
-// still has the recorded start time and executable; every relay process
-// running the build's own copy, found by that path and never by a stored
-// process ID; and the work directories under the recorded root, with the
-// disk clones. It returns how many processes it killed and directories it
-// removed. Whatever it could not look at, kill or remove is a fixable error:
-// it never reports success for something it could not look at. With no
-// state file the build created nothing, and nothing is removed.
+// run process, when the process the state file names still has the recorded
+// start time and executable, and with it both VMs, which live in that
+// process's Virtualization.framework session; and the work directories under
+// the recorded root, with the disk clones. It returns how many processes it
+// killed and directories it removed. Whatever it could not look at, kill or
+// remove is a fixable error: it never reports success for something it could
+// not look at. With no state file the build created nothing, and nothing is
+// removed.
 func reapBuild(ps *processes, w io.Writer, id, stateFile string) (int, error) {
 	var st state
 	found, err := drivercmd.LoadState(stateFile, &st)
@@ -100,19 +98,6 @@ func reapBuild(ps *processes, w io.Writer, id, stateFile string) (int, error) {
 		return removed, err
 	} else if ok {
 		if err := killProcess(ps, w, "the build's driver", st.Run); err != nil {
-			return removed, err
-		}
-		removed++
-	}
-	relays, err := ps.named(relayName(id))
-	if err != nil {
-		return removed, cannotLook("the processes running %s: %v", relayName(id), err)
-	}
-	for _, p := range relays {
-		if !isWorkDir(filepath.Dir(p.Executable), st.TmpRoot, id) {
-			continue
-		}
-		if err := killProcess(ps, w, "the build's relay", p); err != nil {
 			return removed, err
 		}
 		removed++
@@ -188,23 +173,12 @@ func killProcess(ps *processes, w io.Writer, what string, p process) error {
 	}
 }
 
-// relayName is the file name of the build id's own copy of the relay, in
-// its work directory.
-func relayName(id string) string { return "warden-relay-" + id }
-
 // workDirName is what driver.NewWorkDir is given for the build id: the work
 // directory is warden-vz-<id>-<random>.
 func workDirName(id string) string { return "vz-" + id }
 
 // workDirPrefix starts the name of the build id's work directory.
 func workDirPrefix(id string) string { return "warden-" + workDirName(id) + "-" }
-
-// isWorkDir reports whether dir is a work directory of the build id in
-// root.
-func isWorkDir(dir, root, id string) bool {
-	return strings.HasPrefix(filepath.Base(dir), workDirPrefix(id)) &&
-		sameDir(filepath.Dir(dir), root)
-}
 
 // workDirs are the work directories of the build id in root. A root that
 // does not exist holds none.

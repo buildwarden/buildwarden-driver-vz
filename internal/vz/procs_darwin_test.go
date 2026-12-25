@@ -25,8 +25,8 @@ func sleeper(t *testing.T, path string) (*exec.Cmd, process) {
 	if err := os.Chmod(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// An ad-hoc signature, as the driver gives the relay's copy: a copied
-	// system binary keeps none that is valid for it on Apple Silicon.
+	// An ad-hoc signature: a copied system binary keeps none that is valid for
+	// it on Apple Silicon.
 	_ = exec.Command("codesign", "--force", "--sign", "-", path).Run()
 	cmd := exec.Command(path, "600")
 	if err := cmd.Start(); err != nil {
@@ -66,25 +66,22 @@ func TestHostProcesses(t *testing.T) {
 }
 
 // reap on live processes: a surviving run process is killed on the
-// three-way match, and the relay by the path of the build's own copy; a
-// process whose recorded start time differs is left alone.
+// three-way match; a process whose recorded start time differs is left
+// alone.
 func TestReapLiveProcesses(t *testing.T) {
 	bin := t.TempDir()
 	runCmd, run := sleeper(t, filepath.Join(bin, "warden-driver-vz"))
 	_, other := sleeper(t, filepath.Join(bin, "warden-driver-other"))
 	root, workDir, stateFile := deadBuild(t, run)
-	relayCmd, _ := sleeper(t, filepath.Join(workDir, relayName(reapID)))
 
 	var log bytes.Buffer
 	removed, err := reapBuild(&hostProcesses, &log, reapID, stateFile)
-	if err != nil || removed != 3 {
-		t.Fatalf("reap removed %d, %v, want the driver, the relay and the work "+
-			"directory in %s\n%s", removed, err, root, log.String())
+	if err != nil || removed != 2 {
+		t.Fatalf("reap removed %d, %v, want the driver and the work directory in "+
+			"%s\n%s", removed, err, root, log.String())
 	}
-	for name, cmd := range map[string]*exec.Cmd{"driver": runCmd, "relay": relayCmd} {
-		if err := cmd.Wait(); err == nil {
-			t.Errorf("the %s was not killed", name)
-		}
+	if err := runCmd.Wait(); err == nil {
+		t.Error("the driver was not killed")
 	}
 	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
 		t.Errorf("the work directory is left: %v", err)

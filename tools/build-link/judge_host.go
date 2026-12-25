@@ -1,11 +1,16 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"net"
+	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/buildwarden/buildwarden-driver-vz/internal/vz"
 )
 
 // hit is one connection or datagram one of the Mac's listeners received.
@@ -32,15 +37,15 @@ func judgeHits(hits []hit, w world) line {
 	return l
 }
 
-// sock is one Unix socket a process holds, as lsof lists it.
+// sock is one Unix socket a process holds, as lsof lists it: its address and,
+// of a connected one, its peer's (0 when it has none).
 type sock struct {
-	pid  int
-	fd   string
-	addr string
+	pid        int
+	addr, peer uint64
 }
 
-// parseLsof reads `lsof -n -P -U`: COMMAND PID USER FD TYPE DEVICE ...,
-// where a Unix socket's DEVICE is its address.
+// parseLsof reads `lsof -n -P -U`: COMMAND PID USER FD TYPE DEVICE ... NAME,
+// where a Unix socket's DEVICE is its address and its NAME "->" and its peer's.
 func parseLsof(out string) []sock {
 	var socks []sock
 	for _, l := range strings.Split(out, "\n") {
@@ -48,71 +53,117 @@ func parseLsof(out string) []sock {
 		if len(f) < 6 || f[4] != "unix" {
 			continue
 		}
-		pid, err := strconv.Atoi(f[1])
-		if err != nil {
+		pid, err1 := strconv.Atoi(f[1])
+		addr, err2 := strconv.ParseUint(f[5], 0, 64)
+		if err1 != nil || err2 != nil {
 			continue
 		}
-		socks = append(socks, sock{pid: pid, fd: f[3], addr: f[5]})
+		s := sock{pid: pid, addr: addr}
+		if peer, ok := strings.CutPrefix(f[len(f)-1], "->"); ok {
+			s.peer, _ = strconv.ParseUint(peer, 0, 64)
+		}
+		socks = append(socks, s)
 	}
 	return socks
 }
 
-// judgeHolders: each relay alone holds every Unix socket it has, its end
-// of its pair among them; no other relay or driver holds a socket of a
-// driver's, whose build end only Virtualization.framework's processes
-// (vzProcs) hold beside it. relays maps each relay's PID to its driver's.
-func judgeHolders(socks []sock, relays map[int]int, vzProcs []int) []string {
-	holders := map[string][]int{}
+// judgeHolders: each driver holds both ends of one socket pair, its build
+// link, and beside it each end is held by one of Virtualization.framework's
+// processes (vzProcs), the build VM's for one end and the relay VM's for the
+// other, and by nothing else. A pair or a holder that is not seen fails: the
+// check then looked at something other than the build link.
+func judgeHolders(socks []sock, drivers, vzProcs []int) []string {
+	holders := map[uint64][]int{}
 	for _, s := range socks {
 		if !slices.Contains(holders[s.addr], s.pid) {
 			holders[s.addr] = append(holders[s.addr], s.pid)
 		}
 	}
 	var bad []string
-	for relay, drv := range relays {
-		own := 0
-		for _, s := range socks {
-			switch s.pid {
-			case relay:
-				own++
-				bad = append(bad, relaySocket(s, holders[s.addr])...)
-			case drv:
-				bad = append(bad,
-					driverSocket(s, holders[s.addr], relays, vzProcs)...)
-			}
+	// held is the end each of the framework's processes was seen with.
+	held := map[int]uint64{}
+	for _, drv := range drivers {
+		pairs := driverPairs(socks, drv)
+		if len(pairs) != 1 {
+			bad = append(bad, fmt.Sprintf("driver %d holds both ends of %d socket "+
+				"pairs, not of one", drv, len(pairs)))
 		}
-		if own == 0 {
-			bad = append(bad, fmt.Sprintf("relay %d holds no Unix socket", relay))
+		for _, pair := range pairs {
+			for _, end := range pair {
+				bad = append(bad,
+					judgeEnd(drv, end, holders[end], vzProcs, held)...)
+			}
 		}
 	}
 	slices.Sort(bad)
 	return bad
 }
 
-func relaySocket(s sock, holders []int) []string {
-	if len(holders) == 1 {
-		return nil
-	}
-	holders = slices.Sorted(slices.Values(holders))
-	return []string{fmt.Sprintf("relay %d's socket %s (fd %s) is held by %v", s.pid,
-		s.addr, s.fd, holders)}
-}
-
-func driverSocket(s sock, holders []int, relays map[int]int, vzProcs []int) []string {
+// judgeEnd judges who holds end, one end of the driver drv's pair, and adds to
+// held the framework's processes seen with it.
+func judgeEnd(drv int, end uint64, holders, vzProcs []int, held map[int]uint64) []string {
 	var bad []string
+	vms := 0
 	for _, h := range holders {
-		if h == s.pid || slices.Contains(vzProcs, h) {
-			continue
+		other, seen := held[h]
+		switch {
+		case h == drv:
+		case !slices.Contains(vzProcs, h):
+			bad = append(bad, fmt.Sprintf("driver %d's socket %#x is held by "+
+				"process %d", drv, end, h))
+		case seen:
+			bad = append(bad, fmt.Sprintf("Virtualization.framework's process "+
+				"%d holds both %#x and %#x", h, other, end))
+		default:
+			held[h] = end
+			vms++
 		}
-		_, isRelay := relays[h]
-		who := "process"
-		if isRelay {
-			who = "relay"
-		}
-		bad = append(bad, fmt.Sprintf("driver %d's socket %s (fd %s) is held by %s %d",
-			s.pid, s.addr, s.fd, who, h))
+	}
+	if vms != 1 {
+		bad = append(bad, fmt.Sprintf("driver %d's socket %#x is one end of %d VMs, "+
+			"not of one", drv, end, vms))
 	}
 	return bad
+}
+
+// driverPairs are the socket pairs of which the process pid holds both ends.
+func driverPairs(socks []sock, pid int) [][2]uint64 {
+	peers := map[uint64]uint64{}
+	for _, s := range socks {
+		if s.pid == pid && s.peer != 0 {
+			peers[s.addr] = s.peer
+		}
+	}
+	var pairs [][2]uint64
+	for a, b := range peers {
+		if a < b && peers[b] == a {
+			pairs = append(pairs, [2]uint64{a, b})
+		}
+	}
+	slices.SortFunc(pairs, func(x, y [2]uint64) int { return cmp.Compare(x[0], y[0]) })
+	return pairs
+}
+
+// natAddress is the address of a build's relay VM on VZ's NAT, from the
+// relay's start line in relayLog, its console; ok is false when there is none.
+func natAddress(relayLog string) (addr netip.Addr, ok bool) {
+	for l := range strings.Lines(relayLog) {
+		if ep, ok := vz.RelayEndpoint(strings.TrimRight(l, "\r\n")); ok {
+			return ep.Addr(), true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// gatewayOf is the Mac's own address on the network that addr is on, from its
+// interfaces' addresses, each with its network's bits.
+func gatewayOf(addr netip.Addr, ifaces []netip.Prefix) (netip.Addr, bool) {
+	for _, p := range ifaces {
+		if p.Contains(addr) && p.Addr() != addr && !p.Addr().IsLoopback() {
+			return p.Addr(), true
+		}
+	}
+	return netip.Addr{}, false
 }
 
 // vmLimit: a build's log shows that macOS refused to start its VM because
@@ -129,38 +180,30 @@ func limitWhy(build, dir string) string {
 		"(VZErrorDomain code 6): see " + dir
 }
 
-// procs is what `ps -A -ww -o pid=,ppid=,args=` shows of the builds: each
-// host relay's driver (its parent) and claim port, and the processes of
-// Virtualization.framework that run the VMs.
+// procs is what `ps -A -ww -o pid=,ppid=,args=` shows of the builds: the
+// drivers running one, and the processes of Virtualization.framework that run
+// the VMs, one for each VM.
 type procs struct {
-	relays  map[int]int
-	claims  map[int]int
+	drivers []int
 	vzProcs []int
 }
 
 func parsePs(out string) procs {
-	p := procs{relays: map[int]int{}, claims: map[int]int{}}
+	var p procs
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 3 {
 			continue
 		}
-		pid, err1 := strconv.Atoi(f[0])
-		ppid, err2 := strconv.Atoi(f[1])
-		if err1 != nil || err2 != nil {
+		pid, err := strconv.Atoi(f[0])
+		if err != nil {
 			continue
 		}
 		switch {
 		case strings.Contains(f[2], "com.apple.Virtualization.VirtualMachine"):
 			p.vzProcs = append(p.vzProcs, pid)
-		case strings.Contains(f[2], "/warden-relay-") && slices.Contains(f, "--mode=host"):
-			p.relays[pid] = ppid
-			for _, a := range f[3:] {
-				if v, ok := strings.CutPrefix(a, "--claim-addr="); ok {
-					_, port, _ := net.SplitHostPort(v)
-					p.claims[pid], _ = strconv.Atoi(port)
-				}
-			}
+		case path.Base(f[2]) == "warden-driver-vz" && slices.Contains(f[3:], "run"):
+			p.drivers = append(p.drivers, pid)
 		}
 	}
 	return p

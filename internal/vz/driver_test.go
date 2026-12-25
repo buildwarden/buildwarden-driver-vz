@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/buildwarden/buildwarden/driver"
+	"github.com/buildwarden/buildwarden/driver/relaysource"
 )
 
 // A build with no prepared image must fail at once, naming the prepare
@@ -133,19 +135,7 @@ func TestBuildVMHasNoSocketDevice(t *testing.T) {
 			"then update this test", fields, want)
 	}
 
-	src, err := os.ReadFile("vz_darwin_arm64.m")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const head = "vz_result vz_create_macos_vm("
-	_, body, ok := strings.Cut(string(src), head)
-	if !ok {
-		t.Fatalf("vz_darwin_arm64.m has no %q", head)
-	}
-	body, _, ok = strings.Cut(body, "\n}\n")
-	if !ok {
-		t.Fatal("vz_create_macos_vm has no end")
-	}
+	body := constructor(t, "vz_create_macos_vm")
 	// What the constructor does configure, so the test fails if it is moved
 	// rather than passing on a body it no longer reads.
 	for _, does := range []string{"config.storageDevices", "config.networkDevices",
@@ -160,5 +150,65 @@ func TestBuildVMHasNoSocketDevice(t *testing.T) {
 			t.Errorf("vz_create_macos_vm names %s: the build VM must list no socket "+
 				"device (docs/guide.md, \"The build link\")", socket)
 		}
+	}
+}
+
+// constructor is the body of the function name in the bindings' Objective-C
+// half, which only a Mac compiles.
+func constructor(t *testing.T, name string) string {
+	t.Helper()
+	src, err := os.ReadFile("vz_darwin_arm64.m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, ok := strings.Cut(string(src), "vz_result "+name+"(")
+	if !ok {
+		t.Fatalf("vz_darwin_arm64.m has no %s", name)
+	}
+	body, _, ok = strings.Cut(body, "\n}\n")
+	if !ok {
+		t.Fatalf("%s has no end", name)
+	}
+	return body
+}
+
+// The relay VM is what a linux-vm/v1 host gives it (docs/guide.md, "The build
+// link"): the release's two files, a command line of three words, the build
+// link's NIC and then one on the NAT, an entropy source and a console; no
+// disk, shared directory, socket device, display or balloon. Pinned at both
+// ends, as for the build VM: what the driver can ask of the constructor, and
+// what the constructor configures.
+func TestRelayVMDevices(t *testing.T) {
+	got := relayVMConfig(relayBoot{kernel: "/w/vmlinuz", initrd: "/w/initramfs",
+		token: "tok", size: relaysource.VMSize{MemoryMiB: 512, CPUs: 3}}, 7, 9)
+	want := linuxVMConfig{CPUs: 3, MemoryMB: 512, KernelPath: "/w/vmlinuz",
+		InitrdPath: "/w/initramfs",
+		Cmdline:    "console=hvc0 panic=-1 warden.claim_token=tok",
+		LinkFD:     7, ConsoleFD: 9}
+	if got != want {
+		t.Errorf("the relay VM's configuration is\n%+v\nwant\n%+v", got, want)
+	}
+
+	var fields []string
+	for f := range reflect.TypeFor[linuxVMConfig]().Fields() {
+		fields = append(fields, f.Name)
+	}
+	if want := []string{"CPUs", "MemoryMB", "KernelPath", "InitrdPath", "Cmdline",
+		"LinkFD", "ConsoleFD"}; !slices.Equal(fields, want) {
+		t.Errorf("linuxVMConfig has the fields %v, want %v: a new one may add a "+
+			"device to the relay VM", fields, want)
+	}
+
+	var set []string
+	for _, m := range regexp.MustCompile(`(?m)^\s*config\.(\w+) = (.*)$`).
+		FindAllStringSubmatch(constructor(t, "vz_create_linux_vm"), -1) {
+		set = append(set, m[1]+" = "+m[2])
+	}
+	if want := []string{"CPUCount = cpus;", "memorySize = memory_bytes;",
+		"bootLoader = bootLoader;",
+		"networkDevices = @[make_file_handle_net(link_fd), make_nat_net()];",
+		"serialPorts = @[serial];", "entropyDevices = @[entropy];"}; !slices.Equal(set, want) {
+		t.Errorf("vz_create_linux_vm sets\n%s\nwant\n%s", strings.Join(set, "\n"),
+			strings.Join(want, "\n"))
 	}
 }

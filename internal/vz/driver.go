@@ -3,8 +3,6 @@ package vz
 import (
 	"context"
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -15,30 +13,31 @@ import (
 	"github.com/buildwarden/buildwarden/driver"
 	"github.com/buildwarden/buildwarden/driver/drivercmd"
 	"github.com/buildwarden/buildwarden/driver/relaysource"
-	"github.com/buildwarden/buildwarden/relaycfg"
 )
 
 // Driver is the vz driver, on Apple's Virtualization.framework for
 // macOS/arm64 targets.
 //
-// Architecture (host relay + build VM):
+// Architecture (relay VM + build VM):
 //
 //	Host (orchestrator)
-//	├── Creates isolated virtual network (socket pair)
-//	├── Starts Relay (host process, --mode=host, frames on fd 3) and claims it
-//	│   ├── Reads raw Ethernet frames from socketpair via gvisor netstack
-//	│   └── Has native internet access (host networking)
+//	├── Makes the build link (a socket pair)
+//	├── Boots the Relay VM (a relay release's Linux VM) and claims it
+//	│   ├── First interface: its end of the pair → Build VM
+//	│   └── Second interface: Virtualization.framework's NAT → internet
 //	├── Boots Build VM (macOS from IPSW)
-//	│   └── Single interface → socket pair → Relay (sole gateway)
+//	│   └── Single interface → its end of the pair → Relay VM (sole gateway)
 //	└── Waits for build completion; outputs arrive through the collector
 //
 // Network isolation is topological: the build VM's only network path is
-// through the relay process. No iptables, no vmnet needed.
+// through the relay VM. No iptables, no vmnet needed.
 type Driver struct {
 	// Cache is the image cache; nil is the default cache directory's.
 	Cache *ImageCache
-	// Verbose echoes the host relay's log to stderr as well as relay.log.
+	// Verbose echoes the relay VM's console to stderr as well as relay.log.
 	Verbose bool
+	// relay is the relay a build runs and its VM's size.
+	relay relayChoice
 	// procs is the process table the state file is written from; nil is the
 	// host's.
 	procs *processes
@@ -58,15 +57,15 @@ func (d *Driver) cache() *ImageCache {
 	return d.Cache
 }
 
-// Preflight is the vz driver's probe: the platform, and, for a base image
-// that needs no restore, the image, its link stamp, the host link and the
-// relay's resolvers (which replace req.DNS). An IPSW URL is restored, and
-// so checked, only by Run. It fails with a fixable platform error on any
-// host but macOS/arm64, and on macOS/arm64 when the driver was built without
-// the Virtualization.framework bindings (cgo) or lacks the virtualization
-// entitlement (see checkPlatform).
+// Preflight is the vz driver's probe: the platform, the relay VM's size
+// (checkHost), and, for a base image that needs no restore, the image, its
+// link stamp, the host link and the relay's resolvers (which replace
+// req.DNS). An IPSW URL is restored, and so checked, only by Run. It fails
+// with a fixable platform error on any host but macOS/arm64, and on
+// macOS/arm64 when the driver was built without the Virtualization.framework
+// bindings (cgo) or lacks the virtualization entitlement (see checkPlatform).
 func (d *Driver) Preflight(req *driver.BuildRequest) error {
-	if err := checkPlatform(); err != nil {
+	if err := d.checkHost(); err != nil {
 		return err
 	}
 	if strings.Contains(req.Image, "://") {
@@ -79,18 +78,32 @@ func (d *Driver) Preflight(req *driver.BuildRequest) error {
 	return checkRequest(diskImage, d.cache(), req)
 }
 
+// platformCheck is checkPlatform; tests replace it.
+var platformCheck = checkPlatform
+
+// checkHost checks what every build needs of this Mac: the platform, and a
+// relay VM's size it can give, of which the release's own figure is judged
+// once the release is here (relayChoice.size).
+func (d *Driver) checkHost() error {
+	if err := platformCheck(); err != nil {
+		return err
+	}
+	_, err := d.relay.size(nil)
+	return err
+}
+
 // Run is the vz driver's run of one build (specs/driver-contract/v1.md, The
-// build): it starts the host relay with the claim token and reports it
-// through host, with guest darwin, boots the macOS build VM with the relay as
-// its only network path once warden has claimed it, and stops both when
-// host.Wait returns. Its work directory and relay child are named from the
-// build ID; the relay writes relay.log into the diagnostics directory. Under
-// --keep-vms it leaves the work directory, with the disk clones, and returns
-// it as kept. It saves the state file, which reap works from, after its
-// checks and before it creates anything (newWorkDir).
+// build): it gets the relay release, boots its Linux VM with the claim token
+// and reports it through host, with guest darwin, boots the macOS build VM
+// with the relay VM as its only network path once warden has claimed it, and
+// stops both when host.Wait returns. Its work directory is named from the
+// build ID; the relay VM's console is relay.log in the diagnostics directory.
+// Under --keep-vms it leaves the work directory, with the disk clones, and
+// returns it as kept. It saves the state file, which reap works from, after
+// its checks and before it creates anything (newWorkDir).
 func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *driver.Start,
 	host driver.Host) (kept []string, err error) {
-	if err := checkPlatform(); err != nil {
+	if err := d.checkHost(); err != nil {
 		return nil, err
 	}
 	// The base image is checked first: without one nothing else can run.
@@ -123,32 +136,42 @@ func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *drive
 		return kept, err
 	}
 
-	// Create the isolated virtual network (socket pair), start the host-side
-	// relay (it reads raw Ethernet frames from its end of the socketpair via
-	// gvisor netstack and has native internet access; the build VM can only
-	// reach the network through it), and report it to be claimed with the
-	// build's config.
-	var vnet *VirtualNetwork
+	rel, err := d.relay.get(ctx, workDir, status)
+	if err != nil {
+		return kept, err
+	}
+	size, err := d.relay.size(rel)
+	if err != nil {
+		return kept, err
+	}
+
+	// The build link, whose two ends are the two VMs' network devices, and
+	// which closes once both have stopped.
+	vnet, err := NewVirtualNetwork(req.Link())
+	if err != nil {
+		return kept, fmt.Errorf("creating virtual network: %w", err)
+	}
+	defer func() { _ = vnet.Close() }()
+
 	relayStep := func() (func(), error) {
-		v, relayProc, err := d.setupNetworkAndRelay(ctx, host, req, env, workDir,
-			start)
+		relay, err := d.startRelay(ctx, host, req, relayBoot{
+			kernel: rel.Files[relaysource.RelayKernel].Path,
+			initrd: rel.Files[relaysource.RelayInitramfs].Path,
+			size:   size, logDir: start.DiagnosticsDir, token: start.ClaimToken,
+			env: env}, vnet)
 		if err != nil {
 			return nil, err
 		}
-		vnet = v
-		return func() {
-			relayProc.Stop()
-			_ = v.Close()
-		}, nil
+		return relay.stop, nil
 	}
-	// Boot Build VM: macOS with single network interface (socketpair to relay).
-	// No shared directory — all communication goes through the relay HTTP API.
-	// Platform state files (hardware-model, machine-id, aux-storage) live
-	// alongside the original disk image, not the COW clone.
+	// Boot Build VM: macOS with single network interface (socketpair to the
+	// relay VM). No shared directory — all communication goes through the
+	// relay HTTP API. Platform state files (hardware-model, machine-id,
+	// aux-storage) live alongside the original disk image, not the COW clone.
 	buildStep := func() (func(), error) {
-		buildVM, err := d.bootBuildVM(
-			buildDisk, buildAux, filepath.Dir(diskImage), vnet,
-			driver.OrDefault(req.CPUs, 4), driver.OrDefault(req.MemoryMB, 8192))
+		buildVM, err := bootMacOSVM(buildVMConfig(buildDisk, buildAux,
+			filepath.Dir(diskImage), vnet.BuildSocketFD,
+			driver.OrDefault(req.CPUs, 4), driver.OrDefault(req.MemoryMB, 8192)))
 		if err != nil {
 			return nil, bootError(err)
 		}
@@ -156,6 +179,9 @@ func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *drive
 	}
 	return kept, runVMs(ctx, host, relayStep, buildStep)
 }
+
+// status prints one of the driver's progress lines.
+func status(msg string) { fmt.Fprintf(os.Stderr, "[warden] %s\n", msg) }
 
 // newWorkDir saves the build's state file and only then makes the build's
 // work directory, the first thing a build creates (DRV-61): the state names
@@ -197,10 +223,10 @@ func tmpRoot(tempDir string) (string, error) {
 	return root, nil
 }
 
-// runVMs runs the host relay step (virtual network, relay, claim) and only
-// once it has returned, with the relay serving the build link's DHCP lease,
-// the build VM step, then reports the environment started and waits for
-// warden's stop. Each step returns its stop.
+// runVMs runs the relay step (its VM, its claim) and only once it has
+// returned, with the relay serving the build link's DHCP lease, the build VM
+// step, then reports the environment started and waits for warden's stop. Each
+// step returns its stop.
 func runVMs(ctx context.Context, host driver.Host,
 	relayStep, buildStep func() (func(), error)) error {
 	stopRelay, err := relayStep()
@@ -251,45 +277,6 @@ func cloneBuildDisks(workDir, diskImage string) (buildDisk, buildAux string, err
 	return buildDisk, buildAux, nil
 }
 
-// setupNetworkAndRelay creates the isolated virtual network, starts the
-// host-side relay with the claim token, and reports it through host, which
-// returns once warden has claimed it. On any failure it tears down whatever
-// it already created; on success the caller owns vnet and relayProc and must
-// close/stop them.
-func (d *Driver) setupNetworkAndRelay(
-	ctx context.Context, host driver.Host, req *driver.BuildRequest,
-	env *relaycfg.Environment, workDir string, start *driver.Start,
-) (*VirtualNetwork, *RelayProcess, error) {
-	vnet, err := NewVirtualNetwork(req.Link())
-	if err != nil {
-		return nil, nil, fmt.Errorf("creating virtual network: %w", err)
-	}
-	claimPort, err := driver.FreeLoopbackPort()
-	if err != nil {
-		_ = vnet.Close()
-		return nil, nil, err
-	}
-	relayProc, err := d.startHostRelay(ctx, workDir, start, vnet, claimPort)
-	if err != nil {
-		_ = vnet.Close()
-		return nil, nil, fmt.Errorf("starting relay: %w", err)
-	}
-	claimAddr := net.JoinHostPort("127.0.0.1", fmt.Sprint(claimPort))
-	if err := host.ClaimRelay(ctx, driver.RelayStarted{
-		Claim: driver.ClaimEndpoint{Network: driver.ClaimTCP, Address: claimAddr},
-		ClaimValues: driver.ClaimValues{Environment: env,
-			BuildLink:   req.Link().Claim(),
-			UpstreamDNS: driver.UpstreamDNS(req.DNS)},
-		GuestOS:     "darwin",
-		OldRelayFix: driver.OldRelayFix,
-	}); err != nil {
-		relayProc.Stop()
-		_ = vnet.Close()
-		return nil, nil, err
-	}
-	return vnet, relayProc, nil
-}
-
 // PrepareCommand is how a user prepares the vz base image. It needs root:
 // readying the image writes root-owned system files into it.
 const PrepareCommand = "sudo warden image prepare --driver vz"
@@ -318,123 +305,6 @@ func (d *Driver) resolveImage(image string) (string, error) {
 			"--image %s: no such file (give a disk.img path or an IPSW URL)", image)
 	}
 	return d.cache().RestoreIPSW(image)
-}
-
-// RelayProcess wraps a host-side relay subprocess.
-type RelayProcess struct {
-	cmd *exec.Cmd
-	log *os.File
-}
-
-// Stop sends SIGTERM and waits for the relay to exit.
-func (rp *RelayProcess) Stop() {
-	if rp.cmd != nil && rp.cmd.Process != nil {
-		_ = rp.cmd.Process.Signal(os.Interrupt)
-		_ = rp.cmd.Wait()
-	}
-	if rp.log != nil {
-		_ = rp.log.Close()
-	}
-}
-
-// relaySource is where the driver takes its relay from: the kit's bundled
-// source, with one built file, the relay's native binary for the Mac, and
-// no override.
-var relaySource = relaysource.Bundled("", relaysource.File{
-	Role:  relaysource.RelayBinary,
-	Build: &relaysource.GoBuild{Package: "relay", GOOS: "darwin", GOARCH: "arm64"}})
-
-// copyRelay resolves the relay from src, verifies it, and only then copies
-// its binary to dst, the build's own copy. The driver declares no relay key,
-// so nothing asks for a digest and Verify hashes nothing; it is called here
-// so that a check a later item configures holds before the copy.
-func copyRelay(ctx context.Context, src relaysource.RelaySource, dst string) error {
-	relay, err := src.Relay(ctx)
-	if err != nil {
-		return err
-	}
-	if err := relay.Verify(); err != nil {
-		return err
-	}
-	return driver.CopyFile(relay.Files[relaysource.RelayBinary].Path, dst)
-}
-
-// startHostRelay starts the relay as a host process in fd-ingress mode, named
-// warden-relay-<build ID>, with the claim token. It reads raw Ethernet frames
-// from vnet.RelaySocketFD (gvisor netstack) and waits, unconfigured, for the
-// claim on 127.0.0.1:claimPort. Its log is relay.log in the diagnostics
-// directory.
-func (d *Driver) startHostRelay(
-	ctx context.Context, workDir string, start *driver.Start, vnet *VirtualNetwork,
-	claimPort int,
-) (*RelayProcess, error) {
-	// macOS may block unsigned binaries from network operations via Endpoint
-	// Security, so run an ad-hoc signed copy. reap finds the relay by this
-	// path.
-	relayBin := filepath.Join(workDir, relayName(start.BuildID))
-	if err := copyRelay(ctx, relaySource, relayBin); err != nil {
-		return nil, err
-	}
-	_ = exec.Command("codesign", "--force", "--sign", "-", relayBin).Run()
-
-	// The relay FD will be passed as fd 3 (first extra FD after stdin/out/err).
-	// It takes the build link from the claim, not --subnet.
-	cmd := exec.Command(relayBin,
-		"--mode=host",
-		"--fd=3",
-		"--claim-addr="+net.JoinHostPort("127.0.0.1", fmt.Sprint(claimPort)),
-	)
-	cmd.Env = append(os.Environ(), relaycfg.TokenEnv+"="+start.ClaimToken)
-	// The relay's own log goes to <output>/relay.log, as on the container
-	// driver; it reaches the terminal only with --verbose.
-	logFile, err := os.Create(filepath.Join(start.DiagnosticsDir, "relay.log"))
-	if err != nil {
-		return nil, fmt.Errorf("creating relay.log: %w", err)
-	}
-	var logOut io.Writer = logFile
-	if d.Verbose {
-		logOut = io.MultiWriter(logFile, os.Stderr)
-	}
-	cmd.Stdout = logOut
-	cmd.Stderr = logOut
-
-	if err := startWithRelayEnd(cmd, vnet); err != nil {
-		logFile.Close()
-		return nil, err
-	}
-	return &RelayProcess{cmd: cmd, log: logFile}, nil
-}
-
-// startWithRelayEnd starts cmd, the relay, with the relay's end of vnet as
-// its fd 3 (ExtraFiles[0]), and closes the driver's copy once it has
-// started: from then on the relay alone holds that end, and, both ends being
-// close-on-exec, no other child of the driver holds either.
-func startWithRelayEnd(cmd *exec.Cmd, vnet *VirtualNetwork) error {
-	relaySock, err := vnet.TakeRelayEnd()
-	if err != nil {
-		return err
-	}
-	defer relaySock.Close()
-	cmd.ExtraFiles = []*os.File{relaySock}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting relay process: %w", err)
-	}
-	return nil
-}
-
-// bootBuildVM creates and starts the build VM (macOS) of buildVMConfig.
-func (d *Driver) bootBuildVM(
-	diskImage, auxStorage, platformDir string, vnet *VirtualNetwork, cpus, memoryMB int,
-) (*VM, error) {
-	vm, err := NewMacOSVM(buildVMConfig(diskImage, auxStorage, platformDir,
-		vnet.BuildSocketFD, cpus, memoryMB))
-	if err != nil {
-		return nil, err
-	}
-	if err := vm.Start(); err != nil {
-		return nil, err
-	}
-	return vm, nil
 }
 
 // buildVMConfig is what a build asks of the VM constructor, on which the
