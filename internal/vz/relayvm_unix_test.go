@@ -348,6 +348,49 @@ func TestRelayWaits(t *testing.T) {
 	}
 }
 
+// stuckVM is a VM that Stop fails on, and that has stopped once stopped is
+// closed.
+type stuckVM struct{ stopped chan struct{} }
+
+func (vm stuckVM) Stop() error { return errors.New("cannot be stopped") }
+func (vm stuckVM) Wait() error { <-vm.stopped; return nil }
+
+// A relay VM that stopped by itself as it was told to is waited for whatever
+// Stop answers, and one that never stops does not keep the build from its end.
+func TestRelayStopIsBounded(t *testing.T) {
+	for name, gone := range map[string]bool{"stopped by itself": true, "never stops": false} {
+		wait := 50 * time.Millisecond
+		if gone {
+			wait = time.Minute
+		}
+		replace(t, &relayStopWait, wait)
+		vm := stuckVM{make(chan struct{})}
+		replace(t, &bootLinuxVM, func(linuxVMConfig) (machine, error) { return vm, nil })
+		r, err := startRelayVM(relayBoot{logDir: t.TempDir()}, -1, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gone {
+			close(vm.stopped)
+		}
+		r.stop()
+		select {
+		case <-r.done:
+			if !gone {
+				t.Errorf("%s: done", name)
+			}
+		default:
+			if gone {
+				t.Errorf("%s: stop returned before the VM's end", name)
+			}
+		}
+		if !gone {
+			close(vm.stopped)
+			<-r.done
+		}
+	}
+}
+
 // buildHost is a warden that claims the relay, takes the start and stops the
 // build at once, and logs each.
 type buildHost struct {

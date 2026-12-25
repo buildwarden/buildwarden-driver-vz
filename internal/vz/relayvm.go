@@ -60,6 +60,8 @@ var (
 	// relayRedial is how long the driver waits before it tries the claim
 	// endpoint again.
 	relayRedial = 250 * time.Millisecond
+	// relayStopWait bounds the wait for a VM that was told to stop.
+	relayStopWait = 10 * time.Second
 	// dialRelay connects to the claim endpoint; tests replace it.
 	dialRelay = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 )
@@ -151,13 +153,17 @@ func startRelayVM(b relayBoot, linkFD int, verbose bool) (*relayVM, error) {
 	return r, nil
 }
 
-// stop stops the VM and returns once relay.log is complete.
+// stop stops the VM and returns once relay.log is complete, or, with a
+// warning, when the VM has not stopped within relayStopWait. An error of Stop
+// alone is none: the VM may have stopped by itself just before.
 func (r *relayVM) stop() {
-	if err := r.vm.Stop(); err != nil {
-		fmt.Fprintf(os.Stderr, "[warden] warning: stopping the relay VM: %v\n", err)
-		return
+	err := r.vm.Stop()
+	select {
+	case <-r.done:
+	case <-time.After(relayStopWait):
+		fmt.Fprintf(os.Stderr, "[warden] warning: the relay VM did not stop within "+
+			"%d s, and ends with the driver (%v)\n", int(relayStopWait.Seconds()), err)
 	}
-	<-r.done
 }
 
 // stopped says that the VM stopped by itself, how, and what its console said
