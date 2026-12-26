@@ -3,7 +3,7 @@ module github.com/buildwarden/buildwarden-driver-vz
 go 1.26.3
 
 require (
-	github.com/buildwarden/buildwarden v0.7.0-dev.7.0.20261225212050-6835c2b8f224
+	github.com/buildwarden/buildwarden v0.7.0-dev.8
 	golang.org/x/sys v0.47.0
 	gvisor.dev/gvisor v0.0.0-20260907062237-d1e35511e5a4
 )

@@ -45,7 +45,7 @@ is refused before anything is made, exit 1, for example `invalid --guest-os
   `ERROR: this warden-driver-vz was built without cgo, so it cannot run vz builds`,
   with `To fix: build it from source on this Mac (xcode-select --install, then make build), or use --driver container or --driver qemu`
 
-- A `warden` later than 0.7.0-dev.7: an older one does not know the relay's
+- `warden` 0.7.0-dev.8 or later: an older one does not know the relay's
   keys and refuses the driver. `make build` builds one at the version this
   repository pins
 - A way to the [relay's release](#the-relay), which the first `--driver vz`
