@@ -69,6 +69,9 @@ func TestConsoleLastLines(t *testing.T) {
 			"[1.3] Kernel panic - not syncing: VFS: Unable to mount root fs\r\n" + trace,
 			"boot|boot|boot|[1.3] No filesystem|" +
 				"[1.3] Kernel panic - not syncing: VFS: Unable to mount root fs"},
+		{"a restart, and the next boot", "init: stopped: why\r\n[0.9] reboot: Restarting system\r\n" +
+			strings.Repeat("boot\n", 9),
+			"init: stopped: why|[0.9] reboot: Restarting system"},
 		{"nothing", "", ""},
 	} {
 		c := newConsole("t0ken")

@@ -22,6 +22,16 @@ const (
 	consoleLines = 5
 )
 
+const (
+	// panicLine is in a panic's first line, which says why, and again in its
+	// last, which a kernel that stays where it panicked writes after its trace
+	// with its other CPUs stopped, so that nothing can write into it.
+	panicLine = "Kernel panic - not syncing"
+	// restartLine is in what a kernel writes just before it resets the machine
+	// because its init asked for it.
+	restartLine = "reboot: Restarting system"
+)
+
 // console takes what the relay VM writes to its console and passes it on with
 // secret replaced: a kernel logs its command line, claim token included, among
 // its first lines, which most boots lose before the console works and some do
@@ -98,8 +108,8 @@ func (c *console) close() {
 }
 
 // lastLines are the console's last lines, safe to print in one line. A kernel
-// that panicked prints a trace after it says why, which would push the reason
-// out, so the lines then end at the panic's.
+// that panicked prints a trace after it says why, and one that restarted boots
+// again, which would push the reason out, so the lines then end at that one.
 func (c *console) lastLines() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -109,7 +119,7 @@ func (c *console) lastLines() []string {
 			continue
 		}
 		lines = append(lines, driver.EscapeOutside(l))
-		if strings.Contains(l, "Kernel panic - not syncing") {
+		if strings.Contains(l, panicLine) || strings.Contains(l, restartLine) {
 			break
 		}
 	}

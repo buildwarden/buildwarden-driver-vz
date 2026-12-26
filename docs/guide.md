@@ -54,7 +54,7 @@ is refused before anything is made, exit 1, for example `invalid --guest-os
   editor, a launchd job): that app's permission in System Settings > Privacy &
   Security > Local Network, since `warden` connects to the relay VM on the
   Mac's own virtual network. Without it the build ends with
-  [an error that names the setting](#when-the-relay-vm-does-not-start)
+  [an error that names the setting](#when-the-relay-vm-stops-or-cannot-be-reached)
 
 `warden` itself needs neither cgo nor a signature. An error of the driver's
 is preceded on standard error by the line `[warden] driver vz: <message>`;
@@ -304,20 +304,37 @@ and memory: the kernel starts to write to its virtio console before that is
 ready, and what it writes until then is lost. Wherever the console has the
 build's claim token, it is written as `<claim token>`.
 
-### When the relay VM does not start
+### When the relay VM stops or cannot be reached
 
-A relay VM that stops before it is claimed ends the build at once, with the
-last lines of its console, before or after the driver found its address:
+A relay VM that stops ends the build at once, with the last lines of its
+console, before the driver found its address, before `warden` claimed it, or
+during the build:
 
 ```
 [warden] ERROR: the relay VM stopped before its relay started (it powered off): <the console's last lines>; its console is in <output>/relay.log
 [warden] ERROR: the relay exited before it was claimed: the relay VM stopped (it powered off): <the console's last lines>; its console is in <output>/relay.log
+[warden] ERROR: the relay exited: the relay VM stopped (it powered off): <the console's last lines>; its console is in <output>/relay.log
 ```
 
 `(Virtualization.framework stopped it: <error>)` in place of `(it powered
-off)` is the framework's own reason. One that keeps running but prints no
-address within 90 seconds ends it with `the relay VM printed no start line
-within 90 s; its console is in <output>/relay.log`.
+off)` is the framework's own reason.
+
+A relay VM gets one boot, since a second would offer its relay again with the
+same token. The framework boots a VM that is reset again and tells the driver
+nothing of it, so the driver reads the console for the end of that one boot and
+stops the VM itself, which ends the build within seconds as above, with one of
+these reasons:
+
+| Reason | The console |
+|---|---|
+| `(its kernel panicked)` | `Kernel panic - not syncing: <why>`. The VM is told not to reset on a panic (`panic=0`), so there is no second boot |
+| `(its kernel restarted it)` | `reboot: Restarting system` |
+| `(it was reset and booted again)` | The kernel started its init a second time: a reset it did not announce |
+
+A relay VM that keeps running but prints no address within 90 seconds, one
+whose kernel panicked before it could write to its console among them, ends the
+build with `the relay VM printed no start line within 90 s; its console is in
+<output>/relay.log`.
 
 A Mac that keeps the app you started `warden` from off its local networks
 refuses every connection to the relay VM. After 10 seconds of that the build

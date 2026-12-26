@@ -37,7 +37,7 @@ vz run (warden-driver-vz, one process per build):
         close-on-exec, each with a send buffer of 256 KiB and a receive
         buffer of 1 MiB; no child of the driver inherits either
     the relay VM: the release's kernel and initramfs, the command line
-        console=hvc0 panic=-1 warden.claim_token=<token>; its first NIC one
+        console=hvc0 panic=0 warden.claim_token=<token>; its first NIC one
         end of the pair, its second on Virtualization.framework's NAT; an
         entropy source; its console, with the token replaced ->
         <output>/relay.log, and standard error with -v
@@ -46,10 +46,16 @@ vz run (warden-driver-vz, one process per build):
     connect to it, again until it accepts, for up to 90 s, and send nothing;
         "no route to host" and nothing else for 10 s, or at the end -> the
         Local Network error
+    beside this, until the VM stops, watch its console for the end of its one
+        boot, since Virtualization.framework boots a VM that resets again and
+        reports nothing: a kernel panic, whose kernel stays where it is
+        (panic=0) and is given 1 s to print its trace; a restart the kernel
+        announces; the kernel starting its init a second time -> stop the VM
     the relay VM stops during either wait -> the build ends with how, and
         with its console's last lines
-    report the relay to warden, which claims it; a relay VM that stops before
-        that returns -> report it exited, with the same
+    report the relay to warden, which claims it; a relay VM that stops then or
+        later, but by the stop below -> report it exited, with the same, and
+        warden cancels the claim or fails the build
     the build VM: the build's clones of the disk and the NVRAM, the
         image's platform files (read only), the pair's other end; no shared
         directory, NAT or other device but the virtual Mac platform's own

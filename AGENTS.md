@@ -30,7 +30,7 @@ Before pushing, run `make lint` and `make test`, and `make lint` with
 | The driver: its commands for the kit, run, reap, doctor, images, the cgo bindings | [`internal/vz/`](internal/vz/); `command.go` maps the contract's commands |
 | The relay it runs: the pinned release, its keys, its VM's size, its VM and console | `internal/vz/relay.go`, `relayvm.go`, `console.go`; the release is [`buildwarden/buildwarden-relay`](https://github.com/buildwarden/buildwarden-relay)'s |
 | The build link's native proof, `make build-link` | [`tools/build-link/`](tools/build-link/) |
-| The relay VM's size as its kernel has it, `make relay-vm-size` | [`tools/relay-vm-size/`](tools/relay-vm-size/) |
+| The relay VM's size as its kernel has it, `make relay-vm-size`, and a VM that resets itself, `make relay-vm-reset` | [`tools/relay-vm-size/`](tools/relay-vm-size/) |
 | The image tooling | [`tools/vz-image-prep/`](tools/vz-image-prep/) |
 | The entitlement `make build` signs the driver with | [`entitlements.plist`](entitlements.plist) |
 | What a user reads | [`docs/guide.md`](docs/guide.md) |
@@ -99,8 +99,14 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
    as a local copy of the release with `relay_verify = "manifest"` builds; with
    `relay_verify` naming a wrong `sha256:` it is refused before any VM boots.
    A copy whose initramfs is an empty file ends the build within seconds, with
-   the console's last lines and the path of `relay.log`, whose console shows
-   one boot: one `Kernel panic` line.
+   `the relay VM stopped before its relay started (its kernel panicked)`, the
+   console's last lines and the path of `relay.log`, which shows one boot: one
+   `] Kernel panic - not syncing` line, and nothing after its `---[ end Kernel
+   panic`. A copy whose VM only resets itself, `dist/relay-vm-reset/release` of
+   `make relay-vm-reset RELAY=<the local copy>`, ends it within seconds too,
+   with `(it was reset and booted again)`; its `relay.log` has two `] Run /init
+   as init process` lines. A third would be a boot the stop came too late for,
+   and is recorded.
 9. Throughput: one script that fetches one fixed payload over 8 HTTPS
    connections at once, run by this driver and by buildwarden's copy of it at
    the pin (case 6's), five times each. The medians are in the evidence; this

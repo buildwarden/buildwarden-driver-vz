@@ -67,6 +67,10 @@ var (
 	noRouteWait = 10 * time.Second
 	// relayStopWait bounds the wait for a VM that was told to stop.
 	relayStopWait = 10 * time.Second
+	// panicTrace is how long a VM whose kernel panicked is left before it is
+	// stopped, so that relay.log has the trace the kernel prints after it
+	// says why.
+	panicTrace = time.Second
 	// dialRelay connects to the claim endpoint; tests replace it.
 	dialRelay = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 )
@@ -87,13 +91,15 @@ type relayBoot struct {
 }
 
 // relayVMConfig is what a build asks of the VM constructor for its relay
-// (docs/guide.md, "The build link"). panic=-1 turns a kernel's panic into a
-// reset, which Virtualization.framework does not give a VM: it stops, and
-// never boots twice with one token.
+// (docs/guide.md, "The build link"). Virtualization.framework boots a VM that
+// resets again, with the same command line and so the same token, and tells
+// its delegate nothing of it. panic=0 keeps a kernel that panicked where it
+// is, whatever default the release's kernel was built with, and the driver
+// stops the VM when its console says so (bootWatch).
 func relayVMConfig(b relayBoot, linkFD, consoleFD int) linuxVMConfig {
 	return linuxVMConfig{CPUs: b.size.CPUs, MemoryMB: b.size.MemoryMiB,
 		KernelPath: b.kernel, InitrdPath: b.initrd,
-		Cmdline: "console=hvc0 panic=-1 warden.claim_token=" + b.token,
+		Cmdline: "console=hvc0 panic=0 warden.claim_token=" + b.token,
 		LinkFD:  linkFD, ConsoleFD: consoleFD}
 }
 
@@ -102,25 +108,36 @@ type relayVM struct {
 	vm      machine
 	console *console
 	start   *startLine
+	boot    *bootWatch
 	// log is relay.log's path.
 	log string
 	// done is closed once the VM has stopped and its console was read to its
 	// end; err, set before that, is the VM's Wait.
 	done chan struct{}
 	err  error
+	// gone is closed once the relay is no more: when done is, or when the
+	// driver told a VM whose boot had ended to stop, whether or not it did.
+	// ended, set before that, is how the boot ended, if its console said so.
+	gone  chan struct{}
+	ended string
+	// unwatch, set once the relay is reported, ends the watch that reports
+	// the relay VM's end to warden.
+	unwatch func()
+	halting sync.Once
 }
 
 // startRelayVM boots the relay VM on linkFD, its end of the build's socket
 // pair, its console going to relay.log, and to stderr when verbose, with the
 // claim token replaced.
 func startRelayVM(b relayBoot, linkFD int, verbose bool) (*relayVM, error) {
-	r := &relayVM{start: newStartLine(), done: make(chan struct{}),
+	r := &relayVM{start: newStartLine(), boot: newBootWatch(),
+		done: make(chan struct{}), gone: make(chan struct{}), unwatch: func() {},
 		log: filepath.Join(b.logDir, relayLogName)}
 	log, err := os.Create(r.log)
 	if err != nil {
 		return nil, fmt.Errorf("creating the relay VM's log: %w", err)
 	}
-	outs := []io.Writer{log, r.start}
+	outs := []io.Writer{log, r.start, r.boot}
 	if verbose {
 		outs = append(outs, os.Stderr)
 	}
@@ -155,15 +172,48 @@ func startRelayVM(b relayBoot, linkFD int, verbose bool) (*relayVM, error) {
 		r.console.close()
 		log.Close()
 	}()
+	go r.watchBoot()
 	return r, nil
 }
 
-// stop stops the VM and returns once relay.log is complete, or, with a
+// watchBoot stops the VM when its console says that its one boot is over,
+// since the VM then either stays up with no relay in it or boots again.
+func (r *relayVM) watchBoot() {
+	defer close(r.gone)
+	select {
+	case r.ended = <-r.boot.ended:
+	case <-r.done:
+		// Its console was read to its end, so what it said is here by now.
+		select {
+		case r.ended = <-r.boot.ended:
+		default:
+		}
+		return
+	}
+	if r.ended == kernelPanicked {
+		select {
+		case <-r.done:
+		case <-time.After(panicTrace):
+		}
+	}
+	r.halt()
+}
+
+// stop ends the relay VM as the driver's own doing, which is not reported to
+// warden, and returns when halt does.
+func (r *relayVM) stop() {
+	r.unwatch()
+	r.halt()
+}
+
+// halt stops the VM, once, and returns once relay.log is complete, or, with a
 // warning, when the VM has not stopped within relayStopWait. An error of Stop
 // alone is none: the VM may have stopped by itself just before. Stop is not
 // waited for beside that: it returns only once Virtualization.framework
 // answers, which nothing bounds.
-func (r *relayVM) stop() {
+func (r *relayVM) halt() { r.halting.Do(r.haltOnce) }
+
+func (r *relayVM) haltOnce() {
 	answer := make(chan error, 1)
 	go func() { answer <- r.vm.Stop() }()
 	select {
@@ -183,14 +233,16 @@ func (r *relayVM) stop() {
 		"ends with the driver%s\n", int(relayStopWait.Seconds()), why)
 }
 
-// stopped says that the VM stopped by itself, how, and what its console said
-// last, which is its own reason: the image's init, or its kernel, writes why
-// a boot stopped before it powers the machine off (LINUXVM-22). when, which
-// may be empty, says what it stopped before. It is called once done is
-// closed.
+// stopped says that the VM stopped, how, and what its console said last,
+// which is its own reason: the image's init, or its kernel, writes why a boot
+// stopped (LINUXVM-22). when, which may be empty, says what it stopped before.
+// It is called once gone is closed, for an end that the build did not ask for.
 func (r *relayVM) stopped(when string) string {
 	how := "it powered off"
-	if r.err != nil {
+	switch {
+	case r.ended != "": // first: err is not set yet when the VM would not stop
+		how = r.ended
+	case r.err != nil:
 		how = "Virtualization.framework stopped it: " + r.err.Error()
 	}
 	msg := "the relay VM stopped" + when + " (" + how + ")"
@@ -208,7 +260,7 @@ func (r *relayVM) endpoint(ctx context.Context) (netip.AddrPort, error) {
 	select {
 	case ep := <-r.start.found:
 		return ep, nil
-	case <-r.done:
+	case <-r.gone:
 		return netip.AddrPort{}, errors.New(r.stopped(" before its relay started"))
 	case <-ctx.Done():
 		return netip.AddrPort{}, ctx.Err()
@@ -245,7 +297,7 @@ func (r *relayVM) reach(ctx context.Context, ep netip.AddrPort) error {
 			return r.unreachable(ep, last)
 		}
 		select {
-		case <-r.done:
+		case <-r.gone:
 			return errors.New(r.stopped(" before its relay could be claimed"))
 		case <-time.After(relayRedial):
 			continue
@@ -284,10 +336,12 @@ func (r *relayVM) unreachable(ep netip.AddrPort, err error) error {
 }
 
 // startRelay boots the relay VM on its end of vnet and reports it through
-// host, which returns once warden has claimed it. A VM that stops by itself
-// before that ends the build at once with what its console said last: as this
-// function's error until the relay is reported, then by exited (DRV-48), on
-// which warden cancels the claim. On any failure the VM is stopped.
+// host, which returns once warden has claimed it. A VM that stops by itself,
+// or whose kernel ends, ends the build at once with what its console said
+// last: as this function's error until the relay is reported, then by exited
+// (DRV-48), on which warden cancels the claim or fails the build. That goes on
+// until the VM's stop: once claimed, warden would otherwise learn of a relay
+// that is gone only from its silence. On any failure the VM is stopped.
 func (d *Driver) startRelay(ctx context.Context, host driver.Host,
 	req *driver.BuildRequest, b relayBoot, vnet *VirtualNetwork) (*relayVM, error) {
 	r, err := startRelayVM(b, vnet.RelaySocketFD, d.Verbose)
@@ -302,7 +356,7 @@ func (d *Driver) startRelay(ctx context.Context, host driver.Host,
 		r.stop()
 		return nil, err
 	}
-	stopWatch := driver.WatchExit(host, driver.ExitedRelay, r.done,
+	r.unwatch = driver.WatchExit(host, driver.ExitedRelay, r.gone,
 		func() string { return r.stopped("") })
 	err = host.ClaimRelay(ctx, driver.RelayStarted{
 		Claim: driver.ClaimEndpoint{Network: driver.ClaimTCP, Address: ep.String()},
@@ -312,9 +366,6 @@ func (d *Driver) startRelay(ctx context.Context, host driver.Host,
 		GuestOS:     "darwin",
 		OldRelayFix: oldRelayFix,
 	})
-	// First, so that the stop below, or the build's own, is not reported as
-	// an exit.
-	stopWatch()
 	if err != nil {
 		r.stop()
 		return nil, err
@@ -322,16 +373,79 @@ func (d *Driver) startRelay(ctx context.Context, host driver.Host,
 	return r, nil
 }
 
-// startLine watches a console for the relay's start line and gives the claim
-// endpoint in it once.
-type startLine struct {
+// lineWatch gives judge each whole line written to it until judge returns
+// true.
+type lineWatch struct {
+	judge func(line string) (over bool)
 	mu    sync.Mutex
 	line  []byte
-	found chan netip.AddrPort // holds one
 	over  bool
 }
 
-func newStartLine() *startLine { return &startLine{found: make(chan netip.AddrPort, 1)} }
+// startLine watches a console for the relay's start line and gives the claim
+// endpoint in it once.
+type startLine struct {
+	lineWatch
+	found chan netip.AddrPort // holds one
+}
+
+func newStartLine() *startLine {
+	s := &startLine{found: make(chan netip.AddrPort, 1)}
+	s.judge = func(line string) bool {
+		ep, ok := RelayEndpoint(line)
+		if ok {
+			s.found <- ep
+		}
+		return ok
+	}
+	return s
+}
+
+// bootWatch watches a console for the end of the VM's one boot and gives how
+// it ended once. Virtualization.framework has no event for it. The console is
+// the release's kernel, init and relay, never the build: one that had the
+// relay log such a line would end its own build, as failed.
+type bootWatch struct {
+	lineWatch
+	ended chan string // holds one
+}
+
+// How a boot ended, as an error says it.
+const (
+	kernelPanicked    = "its kernel panicked"
+	kernelRestarted   = "its kernel restarted it"
+	kernelBootedAgain = "it was reset and booted again"
+)
+
+// initLine is what a kernel writes once in each boot, just before the image's
+// init, whatever reset the VM. The time it starts with keeps out a copy of the
+// line in a kernel log that the image prints, as make relay-vm-size's does.
+var initLine = regexp.MustCompile(
+	`^\[ *[0-9]+\.[0-9]+\](?:\[ *[CT][0-9]+\])? Run /init as init process`)
+
+func newBootWatch() *bootWatch {
+	b := &bootWatch{ended: make(chan string, 1)}
+	booted := false
+	b.judge = func(line string) bool {
+		how := ""
+		switch {
+		case strings.Contains(line, panicLine):
+			how = kernelPanicked
+		case strings.Contains(line, restartLine):
+			how = kernelRestarted
+		case !initLine.MatchString(line):
+			return false
+		case !booted:
+			booted = true
+			return false
+		default:
+			how = kernelBootedAgain
+		}
+		b.ended <- how
+		return true
+	}
+	return b
+}
 
 // maxLine is the most of one line that is kept: a console that never ends a
 // line does not grow without bound.
@@ -339,7 +453,7 @@ const maxLine = 8 << 10
 
 // Write never fails. A line is judged once it is whole, since an address cut
 // between two writes can read as another.
-func (s *startLine) Write(p []byte) (int, error) {
+func (s *lineWatch) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for rest := p; !s.over && len(rest) > 0; {
@@ -351,10 +465,7 @@ func (s *startLine) Write(p []byte) (int, error) {
 		if !whole {
 			break
 		}
-		if ep, ok := RelayEndpoint(string(s.line)); ok {
-			s.found <- ep
-			s.over = true
-		}
+		s.over = s.judge(string(s.line))
 		s.line, rest = nil, after
 	}
 	return len(p), nil

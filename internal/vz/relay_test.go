@@ -300,3 +300,42 @@ func TestStartLineInChunks(t *testing.T) {
 		}
 	}
 }
+
+// The end of the relay VM's one boot is found however the console's bytes are
+// cut, and once: a panic by either of the lines that name it, a restart the
+// kernel announces, and a reset nothing announces by the next boot's init. One
+// boot has none, nor has one whose image prints its kernel's log.
+func TestBootWatch(t *testing.T) {
+	const boot = "[    0.08] Run /init as init process\r\ninit: keys: none\r\n"
+	for _, tc := range []struct{ name, in, want string }{
+		{"one boot", boot + startLineText + "\n[    0.9] reboot: Power down\n", ""},
+		{"the kernel's log printed", boot + "<6>[    0.08] Run /init as init process\n", ""},
+		{"a panic", "[    0.05] Kernel panic - not syncing: VFS: Unable to mount root fs\r\n",
+			kernelPanicked},
+		{"a panic after the relay's start", boot + startLineText +
+			"\n[    9.1] Kernel panic - not syncing: Attempted to kill init!\n", kernelPanicked},
+		// The image wrote to the console while the kernel said why.
+		{"a panic whose first line is broken up", boot + "[    9.1] Kernel pa2026 INFO x\nnic - " +
+			"not syncing: y\n[    9.2] ---[ end Kernel panic - not syncing: y ]---\n",
+			kernelPanicked},
+		{"a restart", boot + "[    0.9] reboot: Restarting system\r\n" + boot, kernelRestarted},
+		{"a reset", boot + startLineText + "\n" + boot + boot, kernelBootedAgain},
+		{"a reset, with the CPU in each line",
+			strings.Repeat("[    0.08][    T1] Run /init as init process\n", 2), kernelBootedAgain},
+	} {
+		for size := 1; size <= len(tc.in); size++ {
+			b := newBootWatch()
+			for p := range slices.Chunk([]byte(tc.in), size) {
+				_, _ = b.Write(p)
+			}
+			got := ""
+			select {
+			case got = <-b.ended:
+			default:
+			}
+			if got != tc.want || len(b.ended) != 0 {
+				t.Fatalf("%s, in writes of %d: %q, want %q once", tc.name, size, got, tc.want)
+			}
+		}
+	}
+}

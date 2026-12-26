@@ -244,8 +244,113 @@ func TestRelayStopsBeforeItsClaim(t *testing.T) {
 	}
 }
 
-// Once the claim has returned, whichever way, the end of the relay VM, which
-// the driver itself brings about, is not reported; and a claim that failed
+// panicText is a panic as a kernel with panic=0 writes it; the VM then stays
+// up.
+const panicText = "[    1.3] Kernel panic - not syncing: why\n[    1.3] Call trace:\n" +
+	"[    1.4] ---[ end Kernel panic - not syncing: why ]---\n"
+
+// A relay VM whose kernel panicked never stops by itself, and one that is
+// reset boots again with the same token: whenever either happens, the driver
+// stops the VM and ends the build with the reason, long before any wait of
+// its own does, and relay.log has the panic's trace. It does so too when
+// Virtualization.framework does not stop the VM.
+func TestRelayBootEnds(t *testing.T) {
+	const boot = "[    0.1] Run /init as init process\n"
+	replace(t, &relayWait, time.Minute)
+	replace(t, &panicTrace, 50*time.Millisecond)
+	for _, end := range []struct{ name, first, rest, how, last string }{
+		{"panic", "", panicText, kernelPanicked, "[    1.3] Kernel panic - not syncing: why"},
+		{"reset", boot, boot, kernelBootedAgain, "[    0.1] Run /init as init process"},
+	} {
+		for _, when := range []string{"before its relay started",
+			"before its relay could be claimed", "in the claim", "after the claim"} {
+			for _, stops := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s %s, stops %v", end.name, when, stops), func(t *testing.T) {
+					replace(t, &relayStopWait, map[bool]time.Duration{true: time.Minute,
+						false: 50 * time.Millisecond}[stops])
+					text := end.first
+					if when != "before its relay started" {
+						text += startLineText + "\n"
+					}
+					die := make(chan struct{})
+					var once sync.Once
+					now := func() { once.Do(func() { close(die) }) }
+					useDial(t, func(string) error {
+						if when == "before its relay could be claimed" {
+							now()
+							return syscall.ECONNREFUSED
+						}
+						return nil
+					})
+					if when == "before its relay started" {
+						now()
+					}
+					stuck := make(chan struct{})
+					useRelayVM(t, func(console io.Writer, stop <-chan struct{}) error {
+						_, _ = io.WriteString(console, text)
+						<-die
+						_, _ = io.WriteString(console, end.rest)
+						<-stop
+						if !stops {
+							<-stuck
+						}
+						return nil
+					}, nil)
+					h := newClaimHost(nil)
+					exited := func() (got string) {
+						select {
+						case got = <-h.exited:
+						case <-time.After(20 * time.Second):
+						}
+						return got
+					}
+					var got string
+					h.claim = func(driver.RelayStarted) error {
+						if when == "after the claim" {
+							return nil
+						}
+						now()
+						got = exited()
+						return errors.New("the relay exited before it was claimed")
+					}
+					r, log, err := startFakeRelay(t, context.Background(), h)
+					// What the message puts before how, and which says where it
+					// was given.
+					says := "the relay VM stopped"
+					switch when {
+					case "in the claim":
+						says = "relay: " + says
+					case "after the claim":
+						if err != nil {
+							t.Fatal(err)
+						}
+						now()
+						got = exited()
+						says = "relay: " + says
+						r.stop()
+					default:
+						got = fmt.Sprint(err)
+						says += " " + when
+					}
+					if !strings.HasPrefix(got, says+" ("+end.how+"): ") ||
+						!strings.HasSuffix(got, end.last+"; its console is in "+log) {
+						t.Errorf("%q, want %q ... %q", got, says+" ("+end.how+")", end.last)
+					}
+					if len(h.exited) != 0 {
+						t.Errorf("exited again: %q", <-h.exited)
+					}
+					if !strings.HasSuffix(contents(t, log), end.rest) {
+						t.Errorf("relay.log is %q", contents(t, log))
+					}
+					close(stuck)
+				})
+			}
+		}
+	}
+}
+
+// Once the claim has returned, whichever way, the end of the relay VM that
+// the driver itself brings about is not reported; and a claim that failed
 // leaves no relay VM running.
 func TestNoExitReportedAfterTheClaim(t *testing.T) {
 	for name, claim := range map[string]error{"claimed": nil,
@@ -558,7 +663,7 @@ func TestRunOneBuild(t *testing.T) {
 		relayCfg.KernelPath != filepath.Join(workDir, "vmlinuz") ||
 		relayCfg.InitrdPath != filepath.Join(workDir, "initramfs") ||
 		relayCfg.CPUs != 3 || relayCfg.MemoryMB != 700 ||
-		relayCfg.Cmdline != "console=hvc0 panic=-1 warden.claim_token=tok" {
+		relayCfg.Cmdline != "console=hvc0 panic=0 warden.claim_token=tok" {
 		t.Errorf("the relay VM is %+v, the build's directory %s", *relayCfg, workDir)
 	}
 	if r := h.started; r.Claim.Network != driver.ClaimTCP ||

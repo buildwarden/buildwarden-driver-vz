@@ -183,7 +183,7 @@ func TestRelayVMDevices(t *testing.T) {
 		token: "tok", size: relaysource.VMSize{MemoryMiB: 512, CPUs: 3}}, 7, 9)
 	want := linuxVMConfig{CPUs: 3, MemoryMB: 512, KernelPath: "/w/vmlinuz",
 		InitrdPath: "/w/initramfs",
-		Cmdline:    "console=hvc0 panic=-1 warden.claim_token=tok",
+		Cmdline:    "console=hvc0 panic=0 warden.claim_token=tok",
 		LinkFD:     7, ConsoleFD: 9}
 	if got != want {
 		t.Errorf("the relay VM's configuration is\n%+v\nwant\n%+v", got, want)

@@ -9,6 +9,10 @@
 // and put_chars in Linux's drivers/char/virtio_console.c, hvc_console_print in
 // drivers/tty/hvc/hvc_console.c). A macos-vz case (AGENTS.md) boots it with
 // the driver.
+//
+// The one make relay-vm-reset builds resets the VM instead, in the way that
+// the kernel says least of, and so in each boot, for the case that the driver
+// ends a VM that boots again.
 package main
 
 import (
@@ -19,10 +23,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// reset, set at link time, makes the program reset the VM.
+var reset string
+
 func main() {
 	if os.Getpid() != 1 {
 		fmt.Fprintln(os.Stderr, "relay-vm-size: runs as a Linux VM's first process only")
 		os.Exit(2)
+	}
+	if reset != "" {
+		fmt.Printf("relay-vm-size: resetting: %v\n", resetNow())
+		sleep()
 	}
 	if err := printLog(); err != nil {
 		fmt.Printf("relay-vm-size: %v\n", err)
@@ -32,11 +43,27 @@ func main() {
 	_ = unix.IoctlSetInt(int(os.Stdout.Fd()), unix.TCSBRK, 1)
 	err := unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
 	fmt.Printf("relay-vm-size: powering off: %v\n", err)
-	// A first process that returns panics the kernel, which would read as
-	// another fault.
+	sleep()
+}
+
+// sleep never returns: a first process that does panics the kernel, which
+// would read as another fault.
+func sleep() {
 	for {
 		time.Sleep(time.Hour)
 	}
+}
+
+// resetNow resets the VM by the kernel's emergency restart, which announces no
+// restart, and returns only if it cannot.
+func resetNow() error {
+	if err := os.MkdirAll("/proc", 0o555); err != nil {
+		return err
+	}
+	if err := unix.Mount("proc", "/proc", "proc", 0, ""); err != nil {
+		return fmt.Errorf("mounting /proc: %w", err)
+	}
+	return os.WriteFile("/proc/sysrq-trigger", []byte("b"), 0)
 }
 
 func printLog() error {
