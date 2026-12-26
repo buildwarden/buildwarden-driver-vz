@@ -3,6 +3,7 @@ package vz
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -13,10 +14,10 @@ import (
 	"github.com/buildwarden/buildwarden/driver/drivercmd"
 )
 
-// describe reports what warden's linked row for vz reported, but for the bug
-// address, which is this repository's issues, the commands the driver serves:
-// no setup, clean, attach or ext, and the relay shape it runs, a release's
-// Linux VM.
+// describe states the platform this build is for, the one guest whatever that
+// platform is, and no external program; and reports the bug address, which is
+// this repository's issues, the commands the driver serves: no setup, clean,
+// attach or ext, and the relay shape it runs, a release's Linux VM.
 func TestCommandDescribes(t *testing.T) {
 	d, err := Command().Description()
 	if err != nil {
@@ -27,12 +28,17 @@ func TestCommandDescribes(t *testing.T) {
 	if !slices.Equal(d.Commands, wantCommands) {
 		t.Errorf("commands %v, want %v", d.Commands, wantCommands)
 	}
+	if d.Host != runtime.GOOS+"/"+runtime.GOARCH ||
+		!slices.Equal(d.Guests, []string{"vm:darwin/arm64"}) || d.External != nil {
+		t.Errorf("describe states host %s, guests %v, external %+v; want this build's "+
+			"platform, vm:darwin/arm64 and none", d.Host, d.Guests, d.External)
+	}
 	c := d.Capabilities
 	if d.Name != "vz" || d.Vendor != "buildwarden" || d.Version != Version ||
 		d.BugURL != "https://github.com/buildwarden/buildwarden-driver-vz/issues/new" ||
-		!c.VM || c.Shell || c.Keep != "stopped" || c.Exited ||
-		c.Containerfile != "ignore" || !slices.Equal(c.GuestOS, []string{"darwin"}) ||
-		!slices.Equal(c.ImageOS, []string{"macos"}) || c.DefaultImageOS != "macos" ||
+		c.Shell || c.Keep != "stopped" || c.Exited ||
+		c.Containerfile != "ignore" || !slices.Equal(c.ImageOS, []string{"macos"}) ||
+		c.DefaultImageOS != "macos" ||
 		!slices.Equal(c.RelayShapes, []string{"linux-vm/v1"}) {
 		t.Errorf("describe reports %+v", d)
 	}
