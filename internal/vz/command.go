@@ -25,18 +25,24 @@ const BugURL = "https://github.com/buildwarden/buildwarden-driver-vz/issues/new"
 // imageOS is the one guest the driver prepares an image for.
 const imageOS = "macos"
 
+// guest is the one guest describe states. It is written in full, not made from
+// the build's platform: the macOS VM is arm64's whatever host the stand-in
+// build is for.
+const guest = "vm:darwin/arm64"
+
 // Command is the vz driver as the kit runs it
 // (specs/driver-contract/v1.md): cmd/warden-driver-vz's main is
 // drivercmd.Main(vz.Command()). It lists no setup and no clean: vz needs no
-// host setup, and what a dead build left is reap's to remove.
+// host setup, and what a dead build left is reap's to remove. It states no
+// external program: Virtualization.framework is macOS's own, and so are the
+// tools the driver runs.
 func Command() *drivercmd.Driver {
 	return &drivercmd.Driver{
 		Describe: drivercmd.Describe{Name: "vz", Version: Version,
-			Vendor: "buildwarden", BugURL: BugURL,
-			Capabilities: drivercmd.Capabilities{VM: true, Keep: "stopped",
-				Containerfile: "ignore", GuestOS: []string{"darwin"},
-				ImageOS: []string{imageOS}, DefaultImageOS: imageOS,
-				RelayShapes: []string{relayEntry}},
+			Vendor: "buildwarden", BugURL: BugURL, Guests: []string{guest},
+			Capabilities: drivercmd.Capabilities{Keep: "stopped",
+				Containerfile: "ignore", ImageOS: []string{imageOS},
+				DefaultImageOS: imageOS, RelayShapes: []string{relayEntry}},
 			Settings: Settings},
 		Preflight: preflight,
 		Run:       run,

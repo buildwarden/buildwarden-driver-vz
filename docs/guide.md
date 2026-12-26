@@ -18,7 +18,8 @@ The driver lists one guest OS, `darwin`, the guest it runs, and a build asks
 for it with no `--guest-os`. `--guest-os darwin` is accepted; any other value
 is refused before anything is made, exit 1, for example `invalid --guest-os
 "linux" (driver "vz" takes darwin)`. `warden-driver-vz describe` prints
-`"guest_os":["darwin"]`; the image it prepares is still named `macos`.
+`"guests":["vm:darwin/arm64"]`, and no `external`, as the driver needs no other
+program installed; the image it prepares is still named `macos`.
 
 ## Requirements
 
@@ -45,9 +46,9 @@ is refused before anything is made, exit 1, for example `invalid --guest-os
   `ERROR: this warden-driver-vz was built without cgo, so it cannot run vz builds`,
   with `To fix: build it from source on this Mac (xcode-select --install, then make build), or use --driver container or --driver qemu`
 
-- `warden` 0.7.0-dev.8 or later: an older one does not know the relay's
-  keys and refuses the driver. `make build` builds one at the version this
-  repository pins
+- `warden` later than 0.7.0-dev.8: that one and any older one refuse the
+  driver, whose `describe` states its host and its guest in fields they do not
+  know. `make build` builds one at the version this repository pins
 - A way to the [relay's release](#the-relay), which the first `--driver vz`
   build downloads, or a copy of it named by `relay_source`
 - When an app other than Terminal starts `warden` (another terminal, an
