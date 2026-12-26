@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ import (
 )
 
 // fakeVM is a started VM whose life is one function's: it stops when that
-// returns, with its error.
+// returns, with its error. onStop, if any, is called at each Stop.
 type fakeVM struct {
 	once          sync.Once
 	stop, stopped chan struct{}
@@ -43,12 +44,10 @@ func newFakeVM(run func(stop <-chan struct{}) error, onStop func()) *fakeVM {
 }
 
 func (vm *fakeVM) Stop() error {
-	vm.once.Do(func() {
-		if vm.onStop != nil {
-			vm.onStop()
-		}
-		close(vm.stop)
-	})
+	if vm.onStop != nil {
+		vm.onStop()
+	}
+	vm.once.Do(func() { close(vm.stop) })
 	return nil
 }
 
@@ -253,7 +252,9 @@ const panicText = "[    1.3] Kernel panic - not syncing: why\n[    1.3] Call tra
 // reset boots again with the same token: whenever either happens, the driver
 // stops the VM and ends the build with the reason, long before any wait of
 // its own does, and relay.log has the panic's trace. It does so too when
-// Virtualization.framework does not stop the VM.
+// Virtualization.framework does not stop the VM. The console's watch itself
+// stops the VM, once, before it reports the end: warden answers exited by
+// stopping the build VM first, and a VM left to it would boot on until then.
 func TestRelayBootEnds(t *testing.T) {
 	const boot = "[    0.1] Run /init as init process\n"
 	replace(t, &relayWait, time.Minute)
@@ -286,6 +287,7 @@ func TestRelayBootEnds(t *testing.T) {
 						now()
 					}
 					stuck := make(chan struct{})
+					var told atomic.Int32
 					useRelayVM(t, func(console io.Writer, stop <-chan struct{}) error {
 						_, _ = io.WriteString(console, text)
 						<-die
@@ -295,13 +297,27 @@ func TestRelayBootEnds(t *testing.T) {
 							<-stuck
 						}
 						return nil
-					}, nil)
+					}, func() { told.Add(1) })
+					toldOnce := func(by string) {
+						t.Helper()
+						// Stop is not waited for, so the end of a VM that does
+						// not stop may be reported just before Stop is called.
+						for i := 0; !stops && told.Load() == 0 && i < 5000; i++ {
+							time.Sleep(time.Millisecond)
+						}
+						if n := told.Load(); n != 1 {
+							t.Errorf("%s the VM was told to stop %d times, want 1", by, n)
+						}
+					}
 					h := newClaimHost(nil)
+					// exited is called before anything but the watch can have
+					// stopped the VM: the claim has not failed, nor r.stop run.
 					exited := func() (got string) {
 						select {
 						case got = <-h.exited:
 						case <-time.After(20 * time.Second):
 						}
+						toldOnce("when exited came,")
 						return got
 					}
 					var got string
@@ -339,6 +355,7 @@ func TestRelayBootEnds(t *testing.T) {
 					if len(h.exited) != 0 {
 						t.Errorf("exited again: %q", <-h.exited)
 					}
+					toldOnce("in all,")
 					if !strings.HasSuffix(contents(t, log), end.rest) {
 						t.Errorf("relay.log is %q", contents(t, log))
 					}
