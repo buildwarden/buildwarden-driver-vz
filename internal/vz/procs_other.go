@@ -13,7 +13,6 @@ import (
 var hostProcesses = processes{
 	started:    func(int) (string, bool, error) { return "", false, errNoProcesses() },
 	executable: func(int) (string, error) { return "", errNoProcesses() },
-	named:      func(string) ([]process, error) { return nil, errNoProcesses() },
 	kill:       func(int) error { return errNoProcesses() },
 }
 

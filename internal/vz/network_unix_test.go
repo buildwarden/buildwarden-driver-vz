@@ -93,9 +93,10 @@ func newNetwork(t *testing.T) *VirtualNetwork {
 	return vn
 }
 
-// Both ends of the socket pair are close-on-exec, so a child the driver
-// starts after making the link (codesign, a go build of the relay) holds
-// neither.
+// Both ends of the socket pair are close-on-exec, so no child the driver
+// starts holds either. Neither end is given to a process any more, as the
+// relay's once was: both are Virtualization.framework's to use, so this is all
+// that keeps a build's link to its own two VMs on the driver's side.
 func TestSocketPairEndsAreCloseOnExec(t *testing.T) {
 	vn := newNetwork(t)
 	for name, fd := range map[string]int{"build": vn.BuildSocketFD,
@@ -122,62 +123,39 @@ func TestSocketPairEndsAreCloseOnExec(t *testing.T) {
 	}
 }
 
-// The relay gets its end as fd 3 alone, never the build's; once it has
-// started, the driver holds the relay's end no more, and still holds the
-// build's.
-func TestRelayHoldsItsEndAlone(t *testing.T) {
+// Each end has the buffers a build at full speed needs: a frame that finds
+// the other end's buffer full is lost.
+func TestSocketPairBuffers(t *testing.T) {
 	vn := newNetwork(t)
-	build, relay := inode(t, vn.BuildSocketFD), inode(t, vn.RelaySocketFD)
-	cmd, out := child()
-	if err := startWithRelayEnd(cmd, vn); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("the child: %v", err)
-	}
-	held := childSockets(t, out.String())
-	if fds := held[relay]; len(fds) != 1 || fds[0] != 3 {
-		t.Errorf("the relay holds its end as fd %v, want [3]", fds)
-	}
-	if fds := held[build]; len(fds) > 0 {
-		t.Errorf("the relay holds the build's end as fd %v", fds)
-	}
-	runtime.GC() // the relay end's file, had it not been closed, would be here
-	for fd, ino := range sockets() {
-		if ino == relay {
-			t.Errorf("the driver still holds the relay's end as fd %d", fd)
+	for name, fd := range map[string]int{"build": vn.BuildSocketFD,
+		"relay": vn.RelaySocketFD} {
+		for opt, want := range map[int]int{unix.SO_SNDBUF: linkSendBuffer,
+			unix.SO_RCVBUF: linkReceiveBuffer} {
+			got, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS == "linux" { // it reports twice what was asked for
+				got /= 2
+			}
+			if got != want {
+				t.Errorf("the %s end's option %d is %d, want %d", name, opt, got, want)
+			}
 		}
-	}
-	if vn.RelaySocketFD != -1 {
-		t.Errorf("the network still names the relay's end, fd %d", vn.RelaySocketFD)
-	}
-	if got := inode(t, vn.BuildSocketFD); got != build {
-		t.Errorf("the build's end is now inode %d, want %d", got, build)
 	}
 }
 
-// The relay's end is taken once: Close then closes the build's end alone,
-// once, however the taken file is closed and collected.
-func TestTakeRelayEndOnce(t *testing.T) {
+// Close closes both ends, once.
+func TestCloseBothEnds(t *testing.T) {
 	vn := newNetwork(t)
-	build := vn.BuildSocketFD
-	f, err := vn.TakeRelayEnd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := vn.TakeRelayEnd(); err == nil {
-		t.Error("the relay's end was taken twice")
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f = nil
-	runtime.GC()
-	if _, err := unix.FcntlInt(uintptr(build), unix.F_GETFD, 0); err != nil {
-		t.Fatalf("the build's end (fd %d) closed with the relay's: %v", build, err)
-	}
+	ends := map[string]int{"build": vn.BuildSocketFD, "relay": vn.RelaySocketFD}
 	if err := vn.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+	for name, fd := range ends {
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil {
+			t.Errorf("the %s end (fd %d) is open after Close", name, fd)
+		}
 	}
 	if err := vn.Close(); err != nil {
 		t.Fatalf("a second Close: %v", err)

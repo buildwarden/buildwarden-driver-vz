@@ -1,18 +1,18 @@
 # The vz driver's build, its signing, its checks and the driver contract's
-# suite. Every program that is not the driver (warden, the Go relay, warden-io
-# and driver-conformance) is built from buildwarden at the kit pin, the
-# version go.mod requires, and never from a checkout. test and lint honour
-# GOOS.
+# suite. Every program that is not the driver (warden, warden-io and
+# driver-conformance) is built from buildwarden at the kit pin, the version
+# go.mod requires, and never from a checkout. The relay is not built: a build
+# runs a buildwarden-relay release. test and lint honour GOOS.
 
 KIT := github.com/buildwarden/buildwarden
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 
-.PHONY: build sign test lint driver-conformance build-link tidy clean
+.PHONY: build sign test lint driver-conformance build-link relay-vm-size relay-vm-reset tidy clean
 
 # On an Apple Silicon Mac: dist/warden-driver-vz with cgo, signed with the
 # virtualization entitlement; and from the pin, without cgo, dist/warden for
-# the host and the relay and warden-io the driver finds beside itself.
+# the host and the warden-io image prepare finds beside the driver.
 # dist/warden finds the driver beside itself. It sets no version: the driver
 # says dev. On any other host it builds nothing and says so.
 ifeq ($(UNAME_S)/$(UNAME_M),Darwin/arm64)
@@ -21,8 +21,6 @@ build:
 	CGO_ENABLED=1 go build -o dist/warden-driver-vz ./cmd/warden-driver-vz
 	@$(MAKE) sign
 	CGO_ENABLED=0 go build -o dist/warden $(KIT)/cmd/warden
-	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o dist/warden-relay-darwin-arm64 \
-		$(KIT)/cmd/relay
 	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o dist/warden-io-darwin-arm64 \
 		$(KIT)/cmd/warden-io
 else
@@ -87,6 +85,23 @@ build-link:
 	@echo "build-link runs only on an Apple Silicon Mac (vz builds); make test and make lint run on any host" >&2
 	@exit 2
 endif
+
+# For macos-vz's case 12 (AGENTS.md): in dist/relay-vm-size/release, a copy of
+# the relay release in the directory RELAY whose arm64 VM only prints its
+# kernel's log, which states the VM's memory and CPUs, and powers off. For its
+# case 8, relay-vm-reset makes one in dist/relay-vm-reset/release whose VM
+# only resets itself.
+relay-vm-reset: RESET := -ldflags "-X main.reset=yes"
+relay-vm-size relay-vm-reset:
+	@test -f "$(RELAY)/linux-vm_arm64_initramfs" || \
+		{ echo "make $@ needs RELAY=<a directory with a relay release>" >&2; exit 2; }
+	rm -rf dist/$@
+	mkdir -p dist/$@/root dist/$@/release
+	cp "$(RELAY)"/* dist/$@/release/
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build $(RESET) -o dist/$@/root/init \
+		./tools/relay-vm-size
+	cd dist/$@/root && echo init | cpio -o -H newc \
+		> ../release/linux-vm_arm64_initramfs
 
 tidy:
 	go mod tidy

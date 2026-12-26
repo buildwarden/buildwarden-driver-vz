@@ -7,14 +7,53 @@
 
 // Wrapper that pairs a VZVirtualMachine with its dispatch queue.
 // VZVirtualMachine does not expose the queue passed at init, so we must
-// retain it ourselves for lifecycle calls (start/stop).
-@interface VZVMHandle : NSObject
+// retain it ourselves for lifecycle calls (start/stop). It is the VM's delegate
+// too, which is how a VM that stops on its own is seen (vz_wait_vm).
+@interface VZVMHandle : NSObject <VZVirtualMachineDelegate>
 @property (nonatomic, strong) VZVirtualMachine *vm;
 @property (nonatomic, strong) dispatch_queue_t queue;
+// stopped is signalled once, when the VM has stopped; hasStopped and stopError
+// are set before that, on queue.
+@property (nonatomic, strong) dispatch_semaphore_t stopped;
+@property (nonatomic) BOOL hasStopped;
+@property (nonatomic, strong) NSError *stopError;
 @end
 
 @implementation VZVMHandle
+
+// Called on queue: by the delegate methods below, and once vz_stop_vm stopped
+// the VM, which the framework does not tell its delegate.
+- (void)stoppedWithError:(NSError *)error {
+    if (self.hasStopped) return;
+    self.hasStopped = YES;
+    self.stopError = error;
+    dispatch_semaphore_signal(self.stopped);
+}
+
+- (void)guestDidStopVirtualMachine:(VZVirtualMachine *)virtualMachine {
+    [self stoppedWithError:nil];
+}
+
+- (void)virtualMachine:(VZVirtualMachine *)virtualMachine
+      didStopWithError:(NSError *)error {
+    [self stoppedWithError:error];
+}
+
 @end
+
+// Helper: create the VM of a validated configuration on a dedicated serial
+// queue (avoids the main queue requirement), and the handle of both.
+static void *make_handle(VZVirtualMachineConfiguration *config, const char *label) {
+    VZVMHandle *handle = [[VZVMHandle alloc] init];
+    handle.stopped = dispatch_semaphore_create(0);
+    handle.queue = dispatch_queue_create(label, DISPATCH_QUEUE_SERIAL);
+    handle.vm = [[VZVirtualMachine alloc] initWithConfiguration:config
+                                                          queue:handle.queue];
+    dispatch_sync(handle.queue, ^{
+        handle.vm.delegate = handle;
+    });
+    return (__bridge_retained void *)handle;
+}
 
 static char *copy_error(NSError *error) {
     if (error == nil) return NULL;
@@ -81,10 +120,8 @@ vz_result vz_create_linux_vm(
     const char *kernel_path,
     const char *initrd_path,
     const char *cmdline,
-    const char *shared_dir_path,
-    const char *shared_dir_tag,
-    int file_handle_socket_fd,
-    int attach_nat
+    int link_fd,
+    int console_fd
 ) {
     vz_result result = {NULL, NULL};
 
@@ -95,73 +132,42 @@ vz_result vz_create_linux_vm(
 
     // Linux boot loader
     NSString *nsKernel = [NSString stringWithUTF8String:kernel_path];
+    NSString *nsInitrd = [NSString stringWithUTF8String:initrd_path];
     VZLinuxBootLoader *bootLoader =
         [[VZLinuxBootLoader alloc]
             initWithKernelURL:[NSURL fileURLWithPath:nsKernel]];
-
-    if (initrd_path != NULL) {
-        NSString *nsInitrd = [NSString stringWithUTF8String:initrd_path];
-        bootLoader.initialRamdiskURL = [NSURL fileURLWithPath:nsInitrd];
-    }
-    if (cmdline != NULL) {
-        bootLoader.commandLine = [NSString stringWithUTF8String:cmdline];
-    }
+    bootLoader.initialRamdiskURL = [NSURL fileURLWithPath:nsInitrd];
+    bootLoader.commandLine = [NSString stringWithUTF8String:cmdline];
     config.bootLoader = bootLoader;
 
-    // Virtio-fs shared directory
-    if (shared_dir_path != NULL && shared_dir_tag != NULL) {
-        VZVirtioFileSystemDeviceConfiguration *fs =
-            make_virtiofs(shared_dir_path, shared_dir_tag);
-        config.directorySharingDevices = @[fs];
-    }
+    // The guest names its NICs in this order: the build link is eth0, the
+    // upstream link eth1.
+    config.networkDevices = @[make_file_handle_net(link_fd), make_nat_net()];
 
-    // Network devices
-    NSMutableArray *netDevices = [[NSMutableArray alloc] init];
-
-    if (file_handle_socket_fd >= 0) {
-        [netDevices addObject:make_file_handle_net(file_handle_socket_fd)];
-    }
-    if (attach_nat) {
-        [netDevices addObject:make_nat_net()];
-    }
-    if (netDevices.count > 0) {
-        config.networkDevices = netDevices;
-    }
-
-    // Serial console (for debugging — maps to stdout)
+    // The console (hvc0), which nothing is typed into.
     VZVirtioConsoleDeviceSerialPortConfiguration *serial =
         [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
-    NSFileHandle *stdoutHandle = [NSFileHandle fileHandleWithStandardOutput];
-    NSFileHandle *stdinHandle = [NSFileHandle fileHandleWithStandardInput];
-    VZFileHandleSerialPortAttachment *serialAttachment =
+    NSFileHandle *consoleHandle =
+        [[NSFileHandle alloc] initWithFileDescriptor:console_fd
+                                      closeOnDealloc:NO];
+    serial.attachment =
         [[VZFileHandleSerialPortAttachment alloc]
-            initWithFileHandleForReading:stdinHandle
-                   fileHandleForWriting:stdoutHandle];
-    serial.attachment = serialAttachment;
+            initWithFileHandleForReading:nil
+                    fileHandleForWriting:consoleHandle];
     config.serialPorts = @[serial];
 
-    // Entropy device (improves boot randomness)
+    // The entropy device, which the relay's keys are seeded from.
     VZVirtioEntropyDeviceConfiguration *entropy =
         [[VZVirtioEntropyDeviceConfiguration alloc] init];
     config.entropyDevices = @[entropy];
 
-    // Validate
     NSError *error = nil;
     if (![config validateWithError:&error]) {
         result.error = copy_error(error);
         return result;
     }
 
-    // Create VM on a dedicated serial queue (avoids main queue requirement)
-    dispatch_queue_t vmQueue =
-        dispatch_queue_create("com.buildwarden.vm.relay", DISPATCH_QUEUE_SERIAL);
-    VZVirtualMachine *vm =
-        [[VZVirtualMachine alloc] initWithConfiguration:config queue:vmQueue];
-
-    VZVMHandle *handle = [[VZVMHandle alloc] init];
-    handle.vm = vm;
-    handle.queue = vmQueue;
-    result.handle = (__bridge_retained void *)handle;
+    result.handle = make_handle(config, "com.buildwarden.vm.relay");
     return result;
 }
 
@@ -275,16 +281,7 @@ vz_result vz_create_macos_vm(
         return result;
     }
 
-    // Create VM on a dedicated serial queue
-    dispatch_queue_t vmQueue =
-        dispatch_queue_create("com.buildwarden.vm.build", DISPATCH_QUEUE_SERIAL);
-    VZVirtualMachine *vm =
-        [[VZVirtualMachine alloc] initWithConfiguration:config queue:vmQueue];
-
-    VZVMHandle *handle = [[VZVMHandle alloc] init];
-    handle.vm = vm;
-    handle.queue = vmQueue;
-    result.handle = (__bridge_retained void *)handle;
+    result.handle = make_handle(config, "com.buildwarden.vm.build");
     return result;
 }
 
@@ -323,12 +320,28 @@ char *vz_stop_vm(void *vm_handle) {
         }
         [h.vm stopWithCompletionHandler:^(NSError *error) {
             stopError = error;
+            if (error == nil) [h stoppedWithError:nil];
             dispatch_semaphore_signal(sem);
         }];
     });
 
     dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
     return copy_error(stopError);
+}
+
+char *vz_wait_vm(void *vm_handle) {
+    VZVMHandle *h = (__bridge VZVMHandle *)vm_handle;
+    dispatch_semaphore_wait(h.stopped, DISPATCH_TIME_FOREVER);
+    dispatch_semaphore_signal(h.stopped); // for another waiter
+    return copy_error(h.stopError);
+}
+
+uint64_t vz_max_cpus(void) {
+    return VZVirtualMachineConfiguration.maximumAllowedCPUCount;
+}
+
+uint64_t vz_max_memory(void) {
+    return VZVirtualMachineConfiguration.maximumAllowedMemorySize;
 }
 
 int vz_vm_state(void *vm_handle) {

@@ -21,13 +21,14 @@ The vz driver runs builds in a macOS VM on Apple's Virtualization.framework,
 on an Apple Silicon Mac with macOS 13 or later. This repository holds the
 driver's command (`cmd/warden-driver-vz`), the driver (`internal/vz`), its
 image tooling (`tools/vz-image-prep`), the native proof of its build link
-(`tools/build-link`) and its documents. `warden` finds
+(`tools/build-link`), two native checks' initramfs (`tools/relay-vm-size`) and
+its documents. `warden` finds
 `warden-driver-vz` on `PATH`, then beside itself. To build and run it from
 this repository, with Go 1.26 and the Xcode Command Line Tools
 (`xcode-select --install`), on an Apple Silicon Mac:
 
 ```sh
-make build    # dist/warden-driver-vz, signed; dist/warden, its relay and warden-io, at the pin
+make build    # dist/warden-driver-vz, signed; dist/warden and warden-io, at the pin
 dist/warden driver list   # vz: dist/warden-driver-vz, beside warden
 sudo dist/warden image prepare --driver vz   # once: the macOS build image
 dist/warden build --driver vz --script ./build.sh .
@@ -35,9 +36,12 @@ dist/warden build --driver vz --script ./build.sh .
 
 `make build` signs the driver with the virtualization entitlement
 (`entitlements.plist`), ad hoc unless `CODESIGN_IDENTITY` names a
-certificate; `make sign` signs it again. `warden`, the relay and `warden-io`
-are built from BuildWarden at the version `go.mod` pins, without cgo. On any
-other host `make build` builds nothing and exits 2; `make test` runs the
+certificate; `make sign` signs it again. `warden` and `warden-io` are built
+from BuildWarden at the version `go.mod` pins, without cgo. The relay is a
+release of
+[`buildwarden/buildwarden-relay`](https://github.com/buildwarden/buildwarden-relay),
+which the driver downloads ([The relay](docs/guide.md#the-relay)). On any other
+host `make build` builds nothing and exits 2; `make test` runs the
 tests, the driver contract's static tier among them, and `make lint` the
 linters, on any host. `make driver-conformance` runs the contract's suite
 against the driver, and `make build-link` proves the build link on the Mac

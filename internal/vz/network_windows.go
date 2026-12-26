@@ -3,8 +3,6 @@
 package vz
 
 import (
-	"os"
-
 	"github.com/buildwarden/buildwarden/driver/buildlink"
 )
 
@@ -17,9 +15,6 @@ import (
 func NewVirtualNetwork(buildlink.Link) (*VirtualNetwork, error) {
 	return nil, checkPlatform()
 }
-
-// TakeRelayEnd is unavailable on Windows (no socket pair was created).
-func (vn *VirtualNetwork) TakeRelayEnd() (*os.File, error) { return nil, checkPlatform() }
 
 // Close is a no-op on Windows (no socket pair was created).
 func (vn *VirtualNetwork) Close() error { return nil }

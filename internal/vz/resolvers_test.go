@@ -2,6 +2,7 @@ package vz
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"strings"
@@ -29,16 +30,30 @@ func resolvConf(conf string) resolvers.ReadFile {
 	}
 }
 
-// TestResolverExclusions: the host relay drops only the build link from the
-// Mac's list; loopback and link-local stay, since the relay runs on the Mac.
+// TestResolverExclusions: the relay is a VM of its own, so a loopback or
+// link-local resolver of the Mac's, which the relay as a process on the Mac
+// could use, is dropped from the list now, as those inside the build link
+// always were. The intent holds: the relay is given the Mac's resolvers it can
+// reach, and a Mac with none is refused before anything boots.
 func TestResolverExclusions(t *testing.T) {
 	link, _ := buildlink.Parse("10.1.2.0/30")
 	got, source, err := relayResolvers(resolvConf("# macOS Notice\nsearch lan\n"+
 		"nameserver 127.0.0.1\nnameserver 10.1.2.2\nnameserver 169.254.1.1\n"+
 		"nameserver 10.0.2.3\n"), link, nil)
-	if err != nil || resolvers.Join(got) != "127.0.0.1, 169.254.1.1, 10.0.2.3" ||
+	if err != nil || resolvers.Join(got) != "10.0.2.3" ||
 		source != resolvers.ResolvConf {
 		t.Fatalf("%v %q %v", got, source, err)
+	}
+	_, _, err = relayResolvers(resolvConf("nameserver 127.0.0.1\n"), link, nil)
+	if !strings.Contains(fmt.Sprint(err), "the Mac has only resolvers its relay VM "+
+		"cannot use in "+resolvers.ResolvConf+": 127.0.0.1 (loopback)") {
+		t.Fatalf("loopback only: %v", err)
+	}
+	// The build link is no part of that Mac's trouble, so no part of the fix.
+	var loop *driver.FixableError
+	if !errors.As(err, &loop) || !strings.Contains(loop.Fix, "[vm] dns") ||
+		strings.Contains(loop.Fix, "build_link") {
+		t.Fatalf("loopback only: the fix of %v", err)
 	}
 	_, _, err = relayResolvers(resolvConf("nameserver 10.1.2.2\n"), link, nil)
 	var fe *driver.FixableError
@@ -54,17 +69,24 @@ func TestResolverExclusions(t *testing.T) {
 	}
 }
 
-// TestVMDNS: [vm] dns is checked by the same rule (a loopback entry is
-// accepted), never filtered, and placed in req.DNS with no host file read.
+// TestVMDNS: [vm] dns is checked by the same rule, never filtered, and placed
+// in req.DNS with no host file read. A loopback entry, which named the Mac
+// while the relay ran on it, would name the relay's own VM, so it is refused
+// like any other the relay cannot reach.
 func TestVMDNS(t *testing.T) {
 	noRead := func(p string) ([]byte, error) {
 		t.Fatalf("read %s with [vm] dns set", p)
 		return nil, nil
 	}
-	req := &driver.BuildRequest{DNS: addrs("127.0.0.1", "10.20.0.53")}
+	req := &driver.BuildRequest{DNS: addrs("10.20.0.53", "10.20.0.54")}
 	if err := setRelayDNS(req, noRead); err != nil ||
-		resolvers.Join(req.DNS) != "127.0.0.1, 10.20.0.53" {
+		resolvers.Join(req.DNS) != "10.20.0.53, 10.20.0.54" {
 		t.Fatalf("%v %v", req.DNS, err)
+	}
+	req = &driver.BuildRequest{DNS: addrs("127.0.0.1", "10.20.0.53")}
+	if err := setRelayDNS(req, noRead); !strings.Contains(fmt.Sprint(err),
+		"[vm] dns lists 127.0.0.1") {
+		t.Fatalf("loopback entry: %v", err)
 	}
 	req = &driver.BuildRequest{DNS: addrs("10.20.0.53", "100.127.255.253")}
 	err := setRelayDNS(req, noRead)

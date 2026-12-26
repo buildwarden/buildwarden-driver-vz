@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,7 +62,7 @@ func (p *prog) prepare() (w world, bLink netip.Prefix, whyNoB string, ok bool) {
 		p.note("no listener on %s", s)
 	}
 	pr := p.ps("ps-before")
-	if len(pr.relays) > 0 {
+	if len(pr.drivers) > 0 {
 		whyNoB = "another vz build is running"
 	}
 	if len(pr.vzProcs) > 0 {
@@ -100,21 +101,50 @@ func (p *prog) holdB(w *world, bLink netip.Prefix, token string) (report.Result,
 		why = limitWhy("build B", b.dir)
 	case !ok:
 		why = "build B did not run its probe within 20 minutes: see " + b.dir
-	case len(pr.relays) != 1:
-		why = fmt.Sprintf("build B runs %d host relays, not one: see its ps",
-			len(pr.relays))
+	case len(pr.drivers) != 1:
+		why = fmt.Sprintf("%d vz drivers run beside build B, not its own alone: see "+
+			"its ps", len(pr.drivers))
+	default:
+		why = p.findNAT(w, b)
 	}
 	if why != "" {
 		b.stop()
 		p.holder = nil
 		return res, why
 	}
-	for pid := range pr.relays {
-		w.otherClaim = pr.claims[pid]
-	}
 	relay, guest := hostOf(bLink)
 	w.otherRelay, w.otherGuest = relay.String(), guest.String()
 	return res, ""
+}
+
+// findNAT fills in w build B's relay VM's address on VZ's NAT and the Mac's own
+// there, and listens on the Mac's, which exists only while a VM is on the NAT;
+// or it returns why it cannot, without which the cases that aim at them would
+// pass on nothing.
+func (p *prog) findNAT(w *world, b *running) string {
+	nat, ok := natAddress(relayLog(b))
+	if !ok {
+		return "build B's relay.log has no start line with its address: see " + b.dir
+	}
+	_, _, _, ifaces := macAddrs()
+	gateway, ok := gatewayOf(nat, ifaces)
+	if !ok {
+		return fmt.Sprintf("no interface of the Mac is on the network of build B's "+
+			"relay VM, %s", nat)
+	}
+	w.otherNAT, w.natGateway = nat.String(), gateway.String()
+	p.note("build B's relay VM is %s on VZ's NAT, the Mac %s", nat, gateway)
+	if slices.Contains(w.macV4, w.natGateway) {
+		return "" // up before build B, for another VM, and listened on already
+	}
+	skipped := len(p.lis.skipped)
+	if err := p.lis.bind([]string{w.natGateway}); err != nil {
+		return "the Mac's listener on VZ's NAT: " + err.Error()
+	}
+	if len(p.lis.skipped) > skipped {
+		return "the Mac's listener on VZ's NAT: " + p.lis.skipped[skipped]
+	}
+	return ""
 }
 
 // caseLink is cases 1 and 2, and the first half of case 3: build A probes
@@ -167,13 +197,15 @@ func (p *prog) caseLink(w world, bLink netip.Prefix, whyNoB string) {
 	p.note("guest: %s", resA.OS)
 	ledger, valid := p.inspect("inspect-build-A", a.output())
 	p.print(judgeRelay(relayChecks(), resA, ledger, valid)...)
-	p.print(judgeGuest(resA.Guest, relayLog(a), p.platform(resA))...)
+	p.print(judgeGuest(resA.Guest, w.link, p.platform(resA))...)
 	p.print(judgeVsock(vsockTargets(w.port), resA))
 	p.print(judgeLink(linkChecks(w), resA, ledger, w)...)
 	p.print(judgeHits(p.lis.seen(), w))
-	const own = "each relay alone holds its end of its pair, each driver its build's"
+	const own = "each socket pair's two ends are held by its own driver and " +
+		"Virtualization.framework's processes for that build, and by no other process"
 	if whyNoB != "" {
-		p.print(line{id: "2", what: "build B's relay, guest and claim port, and " + own,
+		p.print(line{id: "2",
+			what:   "build B's relay, guest, relay VM and claim port, and " + own,
 			result: notRun, detail: whyNoB})
 		p.print(line{id: "3", what: "build A sees nothing build B wrote before it started",
 			result: notRun, detail: whyNoB})
@@ -203,9 +235,9 @@ func (p *prog) platform(res report.Result) platformSnapshot {
 func (p *prog) holders() []string {
 	pr := p.ps("ps-both")
 	_, out := p.cmd("lsof-both", "lsof", "-n", "-P", "-U")
-	bad := judgeHolders(parseLsof(out), pr.relays, pr.vzProcs)
-	if len(pr.relays) != 2 {
-		bad = append(bad, fmt.Sprintf("%d host relays run, not two", len(pr.relays)))
+	bad := judgeHolders(parseLsof(out), pr.drivers, pr.vzProcs)
+	if len(pr.drivers) != 2 {
+		bad = append(bad, fmt.Sprintf("%d vz drivers run, not two", len(pr.drivers)))
 	}
 	return bad
 }

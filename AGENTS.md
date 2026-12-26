@@ -28,11 +28,14 @@ Before pushing, run `make lint` and `make test`, and `make lint` with
 |---|---|
 | The binary's `main` | [`cmd/warden-driver-vz/`](cmd/warden-driver-vz/) |
 | The driver: its commands for the kit, run, reap, doctor, images, the cgo bindings | [`internal/vz/`](internal/vz/); `command.go` maps the contract's commands |
+| The relay it runs: the pinned release, its keys, its VM's size, its VM and console | `internal/vz/relay.go`, `relayvm.go`, `console.go`; the release is [`buildwarden/buildwarden-relay`](https://github.com/buildwarden/buildwarden-relay)'s |
+| The build link's native proof, `make build-link` | [`tools/build-link/`](tools/build-link/) |
+| The relay VM's size as its kernel has it, `make relay-vm-size`, and a VM that resets itself, `make relay-vm-reset` | [`tools/relay-vm-size/`](tools/relay-vm-size/) |
 | The image tooling | [`tools/vz-image-prep/`](tools/vz-image-prep/) |
 | The entitlement `make build` signs the driver with | [`entitlements.plist`](entitlements.plist) |
 | What a user reads | [`docs/guide.md`](docs/guide.md) |
 | The driver's flow, as pseudocode | [`docs/how-it-works.md`](docs/how-it-works.md): a change to the flow updates it in the same change (FLOW-15) |
-| The kit, `warden`, the Go relay, `warden-io` and the contract's suite | `github.com/buildwarden/buildwarden` at the version `go.mod` requires (the kit pin); `make build` and `make driver-conformance` build them from it |
+| The kit, `warden`, `warden-io` and the contract's suite | `github.com/buildwarden/buildwarden` at the version `go.mod` requires (the kit pin); `make build` and `make driver-conformance` build them from it |
 
 The kit pin moves by an ordinary item: `go get
 github.com/buildwarden/buildwarden@<commit>`, then `make tidy`. Comments
@@ -48,7 +51,9 @@ frozen copy of the driver until its removal; changes are made here.
 
 `make test` runs the unit tests and the driver contract's static tier
 against the driver built for the host: off an Apple Silicon Mac, the build
-with the stand-ins for its bindings. CI, on Linux only, runs `make lint` for
+with the stand-ins for its bindings. The driver's own code runs in them
+with VMs that are not real (`internal/vz/relayvm_unix_test.go`), so what only a
+Mac shows is Virtualization.framework's. CI, on Linux only, runs `make lint` for
 Linux, macOS and Windows, `make test` and `go mod tidy`. The cgo build, its
 signature and the darwin-only tests run in native validation.
 
@@ -71,19 +76,61 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
 4. Ends: `kill -9` of `warden` mid-build, after which the driver tears down
    by itself; `kill -9` of the driver alone, after which `warden` reaps; the
    driver stopped with `kill -STOP` and `warden` killed, after which `warden
-   clean --driver vz` kills the `run` process and the relay and removes the
-   work directory, and a second clean removes 0. After each, no
-   `warden-driver-vz run`, VM process, `warden-relay-<id>` or
-   `warden-vz-<id>-*` is left (`ps -A -ww -o pid,ppid,lstart,args`).
+   clean --driver vz` kills the `run` process and removes the work directory,
+   and a second clean removes 0. After each, no `warden-driver-vz run`, no
+   Virtualization.framework VM process of the build and no `warden-vz-<id>-*`
+   is left (`ps -A -ww -o pid,ppid,lstart,args`).
 5. The suite: `make driver-conformance`, both tiers, the flags used recorded.
 6. Comparison: `doctor`, `image list`, `image verify` and case 2's output
    against buildwarden's `make build` at the pin on the same Mac (its warden
    and its copy of the driver): they differ only in paths, build IDs,
-   digests and the bug address.
+   digests, the bug address and the relay: the download line, its version and
+   console in `relay.log`, and loopback resolvers, which this driver leaves
+   out.
 7. The build link: `make build-link`, which needs no `sudo` and no other
    macOS VM running, exits 0: no line fails and every case ran, a
    `relay-side` line being neither (the guide's "The build link", DRV-83).
    Its evidence directory, which it names last, is the step's.
+8. The relay's release: a default build twice, with no relay in the cache
+   (`~/Library/Caches/warden/relay`; the images are elsewhere, in
+   `~/.cache/warden/images`) before the first: the first says `Downloading
+   relay`, the second does not; `warden inspect` passes, and `relay.log` has
+   `relay <version> started: mode vm` and no token. `relay_source`
+   as a local copy of the release with `relay_verify = "manifest"` builds; with
+   `relay_verify` naming a wrong `sha256:` it is refused before any VM boots.
+   A copy whose initramfs is an empty file ends the build within seconds, with
+   `the relay VM stopped before its relay started (its kernel panicked)`, the
+   console's last lines and the path of `relay.log`, which shows one boot: one
+   `] Kernel panic - not syncing` line, and nothing after its `---[ end Kernel
+   panic`. A copy whose VM only resets itself, `dist/relay-vm-reset/release` of
+   `make relay-vm-reset RELAY=<the local copy>`, ends it within seconds too,
+   with `(it was reset and booted again)`; its `relay.log` has two `] Run /init
+   as init process` lines. A third would be a boot the stop came too late for,
+   and is recorded.
+9. Throughput: one script that fetches one fixed payload over 8 HTTPS
+   connections at once, run by this driver and by buildwarden's copy of it at
+   the pin (case 6's), five times each. The medians are in the evidence; this
+   driver's more than 1.5 times the copy's fails.
+10. `[vm] upstream_allow` listing the Mac's LAN address: a listener there is
+    reached and recorded; without it, the relay's `502`.
+11. macOS's Local Network privacy: a build started from a launchd agent
+    passes where the agent was given the permission; else it passes or ends
+    with the Local Network error (the guide's "The relay"). Any other end
+    fails.
+12. The relay VM's size, as its kernel logs it. A build's `relay.log` mostly
+    lacks those lines (the guide's "The relay"), so `make relay-vm-size
+    RELAY=<case 8's local copy of the release>` makes another copy,
+    `dist/relay-vm-size/release`, whose VM prints its kernel's whole log and
+    powers off. A build with it as `relay_source` ends with `the relay VM
+    stopped before its relay started (it powered off)`, and its `relay.log`
+    has `Memory: <available>K/<the VM's memory>K available`, `smp: Brought up
+    1 node, <n> CPUs`, and the command line with `<claim token>` and no token.
+    With nothing set they are the release's memory (512 MiB is 524288K) and
+    the default CPUs; with `relay_memory_mb = 1024` and `relay_cpus = 2`,
+    1048576K and 2, and a build with those two and the driver's own release
+    passes. `relay_memory_mb = 256` and a `relay_cpus` above
+    what Virtualization.framework allows are each refused with no VM started,
+    and `relay_cpus = 0` by `doctor`.
 
 ## Working here
 

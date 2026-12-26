@@ -6,17 +6,17 @@ import (
 	"github.com/buildwarden/buildwarden/driver/buildlink"
 )
 
-// VirtualNetwork represents an isolated virtual network connecting the build
-// VM to the host-side relay via VZFileHandleNetworkDeviceAttachment. The
-// build VM gets one end of a Unix datagram socket pair as its sole NIC
-// (no shared directories, no NAT, no other devices). The relay process
-// reads from the other end using gvisor netstack.
+// VirtualNetwork is the build link: a Unix datagram socket pair whose two ends
+// are the two VMs' network devices (VZFileHandleNetworkDeviceAttachment). The
+// build VM gets one end as its sole NIC (no shared directories, no NAT, no
+// other devices), and the relay VM the other, beside its NIC on
+// Virtualization.framework's NAT.
 //
 // Topology:
 //
-//	Build VM (macOS) ←—virtio-net—→ [socket pair] ←—fd—→ Relay (host process)
-//	                  (sole NIC)                          ↕ (native host networking)
-//	                                                  Internet
+//	Build VM (macOS) ←—virtio-net—→ [socket pair] ←—virtio-net—→ Relay VM (Linux)
+//	                  (sole NIC)                                  ↕ (NAT)
+//	                                                            Internet
 //
 // Isolation guarantees:
 //   - Build VM has exactly one network interface (the socketpair)
@@ -24,13 +24,13 @@ import (
 //   - All communication (context, CA, artifacts, signals) goes through the
 //     relay's HTTP API over the socketpair
 //   - NAT guard: createMacOSVM refuses to combine socketpair + NAT
-//   - Both ends are close-on-exec: the relay inherits its end alone, as fd
-//     3, and once it has started no other process holds it; the build's
-//     end is the driver's alone, for Virtualization.framework
+//   - Both ends are close-on-exec and the driver's alone, which it gives
+//     Virtualization.framework and no process it starts
 type VirtualNetwork struct {
 	// BuildSocketFD is the file descriptor for the build VM's network device.
 	BuildSocketFD int
-	// RelaySocketFD is the file descriptor for the host relay process.
+	// RelaySocketFD is the file descriptor for the relay VM's first network
+	// device.
 	RelaySocketFD int
 
 	// Subnet holds the IP allocation for this network.

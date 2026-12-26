@@ -1,19 +1,22 @@
 package vz
 
 import (
+	"errors"
 	"net/netip"
 	"os"
+	"slices"
 
 	"github.com/buildwarden/buildwarden/driver"
 	"github.com/buildwarden/buildwarden/driver/buildlink"
 	"github.com/buildwarden/buildwarden/driver/resolvers"
 )
 
-// resolverRule is vz's reachability rule for the relay's upstream resolvers:
-// only the build link, which the relay routes to the build VM. The relay is a
-// process on the Mac, so a loopback resolver there is reachable.
+// resolverRule is vz's reachability rule for the relay's upstream resolvers: a
+// loopback or link-local one would be the relay VM's own, not the Mac's, and
+// the relay routes the build link to the build VM.
 func resolverRule(link buildlink.Link) resolvers.Rule {
-	return resolvers.BuildLink(link)
+	return resolvers.Rules(resolvers.Loopback, resolvers.LinkLocal,
+		resolvers.BuildLink(link))
 }
 
 // relayResolvers is the relay's upstream resolvers and where they came from:
@@ -26,9 +29,7 @@ func relayResolvers(read resolvers.ReadFile, link buildlink.Link,
 	if len(vmDNS) > 0 {
 		list, err := resolvers.Check(vmDNS, rule)
 		if err != nil {
-			return nil, resolvers.VMDNS, driver.Fixable("change or remove that "+
-				"entry in [vm] dns, or set [vm] build_link in warden.toml (or "+
-				"--build-link) to a /30 that holds none of [vm] dns", "%v", err)
+			return nil, resolvers.VMDNS, vmDNSRefusal(err, link)
 		}
 		return list, resolvers.VMDNS, nil
 	}
@@ -50,12 +51,29 @@ func relayResolvers(read resolvers.ReadFile, link buildlink.Link,
 			"the relay needs an upstream DNS server, and the Mac lists none in %s",
 			source)
 	}
-	return nil, source, driver.Fixable("give the Mac an off-host DNS server outside "+
-		"the build link "+link.String()+", or set [vm] build_link in warden.toml (or "+
-		"--build-link) to a /30 that holds none of the Mac's resolvers, "+vmDNSFix,
+	fix := "give the Mac an off-host DNS server"
+	if slices.ContainsFunc(excluded, func(e resolvers.Excluded) bool {
+		return resolvers.InLink(link, e.Addr)
+	}) {
+		fix += " outside the build link " + link.String() + ", or set [vm] build_link " +
+			"in warden.toml (or --build-link) to a /30 that holds none of the Mac's " +
+			"resolvers"
+	}
+	return nil, source, driver.Fixable(fix+", "+vmDNSFix,
 		"the relay needs an upstream DNS server, and the Mac has only resolvers "+
-			"inside the build link in %s: %s", source,
+			"its relay VM cannot use in %s: %s", source,
 		resolvers.JoinExcluded(excluded))
+}
+
+// vmDNSRefusal is the fixable form of resolvers.Check's refusal.
+func vmDNSRefusal(err error, link buildlink.Link) error {
+	fix := "change or remove that entry in [vm] dns"
+	var ue *resolvers.UnusableError
+	if errors.As(err, &ue) && resolvers.InLink(link, ue.Addr) {
+		fix += ", or set [vm] build_link in warden.toml (or --build-link) to a /30 " +
+			"that holds none of [vm] dns"
+	}
+	return driver.Fixable(fix, "%v", err)
 }
 
 // setRelayDNS replaces req.DNS ([vm] dns) with the relay's resolvers, which

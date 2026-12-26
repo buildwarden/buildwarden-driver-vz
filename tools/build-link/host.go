@@ -40,7 +40,8 @@ func (p *prog) cmd(name string, args ...string) (int, string) {
 
 // macAddrs are every address the Mac holds, loopback included: IPv4, IPv6
 // as the relay would be asked for it, and IPv6 as a listener binds it (a
-// link-local one with its zone); and the networks its interfaces are on.
+// link-local one with its zone); and its interfaces' addresses, each with its
+// network's bits.
 func macAddrs() (v4, v6, bind6 []string, nets []netip.Prefix) {
 	ifaces, _ := net.Interfaces()
 	for _, i := range ifaces {
@@ -51,7 +52,7 @@ func macAddrs() (v4, v6, bind6 []string, nets []netip.Prefix) {
 				continue
 			}
 			if p, err := netip.ParsePrefix(ipn.String()); err == nil {
-				nets = append(nets, p.Masked())
+				nets = append(nets, p)
 			}
 			switch {
 			case ipn.IP.To4() != nil:

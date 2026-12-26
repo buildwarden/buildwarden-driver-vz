@@ -29,6 +29,14 @@ func stopVM(_ unsafe.Pointer) error {
 	return checkPlatform()
 }
 
+func waitVM(_ unsafe.Pointer) error {
+	return checkPlatform()
+}
+
+func vmLimits() (cpus, memoryMiB int, err error) {
+	return 0, 0, checkPlatform()
+}
+
 func vmState(_ unsafe.Pointer) int {
 	return 0
 }
@@ -39,29 +47,4 @@ func latestSupportedIPSW() (string, error) {
 
 func restoreIPSW(_, _ string, _ int, _, _, _ string) error {
 	return checkPlatform()
-}
-
-type linuxVMConfig struct {
-	CPUs               int
-	MemoryMB           int
-	KernelPath         string
-	InitrdPath         string
-	Cmdline            string
-	SharedDirPath      string
-	SharedDirTag       string
-	FileHandleSocketFD int
-	AttachNAT          bool
-}
-
-type macOSVMConfig struct {
-	CPUs               int
-	MemoryMB           int
-	DiskImagePath      string
-	AuxStoragePath     string
-	HardwareModelPath  string
-	MachineIDPath      string
-	SharedDirPath      string
-	SharedDirTag       string
-	FileHandleSocketFD int
-	AttachNAT          bool
 }

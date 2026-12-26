@@ -14,8 +14,9 @@ import (
 )
 
 // describe reports what warden's linked row for vz reported, but for the bug
-// address, which is this repository's issues, and the commands the driver
-// serves: no setup, clean, attach or ext.
+// address, which is this repository's issues, the commands the driver serves:
+// no setup, clean, attach or ext, and the relay shape it runs, a release's
+// Linux VM.
 func TestCommandDescribes(t *testing.T) {
 	d, err := Command().Description()
 	if err != nil {
@@ -32,7 +33,7 @@ func TestCommandDescribes(t *testing.T) {
 		!c.VM || c.Shell || c.Keep != "stopped" || c.Exited ||
 		c.Containerfile != "ignore" || !slices.Equal(c.GuestOS, []string{"darwin"}) ||
 		!slices.Equal(c.ImageOS, []string{"macos"}) || c.DefaultImageOS != "macos" ||
-		len(c.RelayShapes) != 0 {
+		!slices.Equal(c.RelayShapes, []string{"linux-vm/v1"}) {
 		t.Errorf("describe reports %+v", d)
 	}
 }

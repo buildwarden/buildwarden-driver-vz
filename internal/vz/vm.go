@@ -21,15 +21,41 @@ type VM struct {
 	kind   string // "linux" or "macos"
 }
 
-// LinuxVMConfig is the exported form for external test harnesses.
-type LinuxVMConfig = linuxVMConfig
+// linuxVMConfig is the relay VM. What it does not name it cannot ask for: the
+// VM has the build link's NIC, then one on Virtualization.framework's NAT, a
+// console and an entropy source, and no other device.
+type linuxVMConfig struct {
+	CPUs     int
+	MemoryMB int
+	// KernelPath and InitrdPath are the relay release's files, unchanged.
+	KernelPath string
+	InitrdPath string
+	Cmdline    string
+	// LinkFD is the relay's end of the build's socket pair.
+	LinkFD int
+	// ConsoleFD is where the VM's console is written.
+	ConsoleFD int
+}
+
+type macOSVMConfig struct {
+	CPUs               int
+	MemoryMB           int
+	DiskImagePath      string
+	AuxStoragePath     string
+	HardwareModelPath  string
+	MachineIDPath      string
+	SharedDirPath      string
+	SharedDirTag       string
+	FileHandleSocketFD int // -1 to skip
+	AttachNAT          bool
+}
 
 // MacOSVMConfig is the exported form for external test harnesses.
 type MacOSVMConfig = macOSVMConfig
 
-// NewLinuxVM creates a Linux VM (used for the relay).
-// Boots directly from kernel + initrd — no disk image needed.
-func NewLinuxVM(cfg linuxVMConfig) (*VM, error) {
+// newLinuxVM creates the relay VM, which boots directly from a kernel and an
+// initramfs.
+func newLinuxVM(cfg linuxVMConfig) (*VM, error) {
 	handle, err := createLinuxVM(cfg)
 	if err != nil {
 		return nil, err
@@ -65,6 +91,16 @@ func (vm *VM) Stop() error {
 		return nil
 	}
 	return stopVM(vm.handle)
+}
+
+// Wait returns once the VM, which must have started, has stopped: nil when its
+// guest powered it off or Stop stopped it, else why
+// Virtualization.framework did.
+func (vm *VM) Wait() error {
+	if vm.handle == nil {
+		return nil
+	}
+	return waitVM(vm.handle)
 }
 
 // State returns the current VM state.

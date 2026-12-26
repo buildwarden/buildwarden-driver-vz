@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -27,8 +28,8 @@ const devicesWhat = "the guest's devices are its disk, its NVRAM, that NIC and t
 
 // judgeGuest judges what the guest shows of itself: one interface with a
 // link, its devices against snap, its traffic before warden-boot, its ARP
-// table and the IPv6 answers on its link.
-func judgeGuest(g *report.Guest, relayLog string, snap platformSnapshot) []line {
+// table and the IPv6 answers on its link. link is its build link.
+func judgeGuest(g *report.Guest, link netip.Prefix, snap platformSnapshot) []line {
 	if g == nil {
 		return []line{verdict("2", "the guest",
 			[]string{"the probe reported nothing of it"})}
@@ -36,7 +37,7 @@ func judgeGuest(g *report.Guest, relayLog string, snap platformSnapshot) []line 
 	return []line{
 		verdict("2", "the guest has one network interface with a link", judgeIfaces(g)),
 		judgeDevices(g, snap),
-		judgeTraffic(g, relayLog),
+		judgeTraffic(g, link),
 		verdict("2", "on the link only the relay answers ARP", judgeARP(g)),
 		verdict("2", "on the link no IPv6 answers but the guest's own", judgeIPv6(g)),
 	}
@@ -214,14 +215,19 @@ func judgeVsock(ts []report.Target, r report.Result) line {
 
 // judgeTraffic: the guest's own services sent traffic before warden-boot,
 // which reached the relay alone: the NIC's counters at the probe's start
-// are not zero, and the relay's log shows the DHCP lease it gave.
-func judgeTraffic(g *report.Guest, relayLog string) line {
+// are not zero, and the guest holds the lease the relay gave it. The relay
+// logs no lease, where the one on the Mac logged a DHCP ACK; the address
+// itself shows as much, since the image bakes none, so the guest has the
+// link's only because it asked for one on the link and the relay answered.
+func judgeTraffic(g *report.Guest, link netip.Prefix) line {
 	var bad []string
 	if g.OutPackets == 0 {
 		bad = append(bad, "the NIC had sent nothing when the probe started")
 	}
-	if !strings.Contains(relayLog, "DHCP ACK") {
-		bad = append(bad, "relay.log shows no DHCP lease")
+	_, lease := hostOf(link)
+	if inet := ownIface(g).Inet; !slices.Contains(inet, lease.String()) {
+		bad = append(bad, fmt.Sprintf("the NIC has the addresses %v, not the relay's "+
+			"DHCP lease %s", inet, lease))
 	}
 	l := verdict("2", "the guest's traffic before warden-boot reached the relay", bad)
 	l.notes = []string{fmt.Sprintf("the NIC's counters at the probe's start: %d in, %d out",
