@@ -15,9 +15,9 @@ boots macOS with a single network interface that connects exclusively to the
 relay VM. No vmnet entitlement is needed.
 
 The driver lists one guest OS, `darwin`, the guest it runs, and a build asks
-for it with no `--guest-os`. `--guest-os darwin` is accepted; any other value
-is refused before anything is made, exit 1, for example `invalid --guest-os
-"linux" (driver "vz" takes darwin)`. `warden-driver-vz describe` prints
+for it with no `--guest`. `--guest darwin` is accepted; any other guest is
+refused before anything is made, exit 1, for example `driver "vz": runs
+vm:darwin/arm64, not vm:linux/arm64`. `warden-driver-vz describe` prints
 `"guests":["vm:darwin/arm64"]`, and no `external`, as the driver needs no other
 program installed; the image it prepares is still named `macos`.
 
@@ -26,10 +26,11 @@ program installed; the image it prepares is still named `macos`.
 - macOS on Apple Silicon (arm64). Virtualization.framework is built into
   macOS
 - The vz driver, the program `warden-driver-vz`, beside `warden` or on
-  `PATH`. `make build` in this repository builds it with cgo (which needs the
-  Xcode Command Line Tools, `xcode-select --install`) on an Apple Silicon
-  Mac, and nowhere else ([Building from source](#building-from-source)). A
-  release of `warden` has no vz driver, and neither has a build on Linux,
+  `PATH`: [from a release](#from-a-release) of this repository, or built here
+  with `make build`, with cgo (which needs the Xcode Command Line Tools,
+  `xcode-select --install`) on an Apple Silicon Mac, and nowhere else
+  ([Building from source](#building-from-source)). A release of `warden`
+  itself has no vz driver, and neither has a build of `warden` on Linux,
   Windows or an Intel Mac: `--driver vz` stops there with
   `ERROR: driver "vz" not found (searched PATH, then <directory>, where warden is installed)`
   and a `To fix:` line, and exits 1; `warden driver list` shows `vz` as
@@ -64,6 +65,48 @@ program installed; the image it prepares is still named `macos`.
 is preceded on standard error by the line `[warden] driver vz: <message>`;
 warden's `ERROR:` and `To fix:` lines follow.
 
+## From a release
+
+It needs `warden` v0.7.0-dev.9 or later, and neither Go nor Xcode. Take the
+driver from this repository's
+[releases](https://github.com/buildwarden/buildwarden-driver-vz/releases), not
+from `warden`'s, and its registry entry, which has its digest:
+
+```sh
+version=v1.0.0-dev.1
+base=https://github.com/buildwarden/buildwarden-driver-vz/releases/download/$version
+curl -fLO $base/warden-driver-vz-darwin-arm64
+curl -fLO $base/registry-entry-vz-darwin-arm64.json
+grep "sha256:$(shasum -a 256 warden-driver-vz-darwin-arm64 | cut -d' ' -f1)\"" registry-entry-vz-darwin-arm64.json
+```
+
+The last line prints the entry's `location` when the file has the digest there,
+and nothing when it has not. The digest shows that the file is the one
+released, not who made it. Then save the file as `warden-driver-vz` beside
+`warden`, or in a directory on `PATH`:
+
+```sh
+chmod +x warden-driver-vz-darwin-arm64
+mv warden-driver-vz-darwin-arm64 "$(dirname "$(command -v warden)")/warden-driver-vz"
+warden driver list               # vz: this file
+```
+
+Then prepare the macOS image once ([First-Time Setup](#first-time-setup)).
+
+The file is signed with the virtualization entitlement and not notarized by
+Apple. A Mac refuses to run it when a browser downloaded it; one that `curl`
+downloaded runs.
+
+**The old copy.** A `warden` built from source in
+[buildwarden/buildwarden](https://github.com/buildwarden/buildwarden) has
+another `warden-driver-vz` beside it: an old copy of this driver, which is
+frozen and whose relay is a process on the Mac, not a VM. The two files have the
+same name, so the commands above put this driver in the old one's place, and a
+directory on `PATH` goes before the one `warden` is in. `warden driver list`
+shows the file that runs, and what that file's `describe` prints tells which it
+is: this driver's `bug_url` is in `buildwarden-driver-vz`, and a released one
+has the release's `version`.
+
 ## Building from source
 
 With Go 1.26 and the Xcode Command Line Tools, on an Apple Silicon Mac:
@@ -80,6 +123,9 @@ make build
 |--------|-------------|
 | `dist/warden-driver-vz` | The vz driver, built with cgo and codesigned with the virtualization entitlement. It is one file: the `warden-io` that `image prepare` installs into the macOS image is embedded in it |
 | `dist/warden` | `warden`, at the BuildWarden version `go.mod` pins, built without cgo and not signed; it finds the driver beside itself |
+
+A driver built so says that its version is `dev`; `make build
+VERSION=<version>` gives it another.
 
 `dist/warden driver list` shows `vz` at `dist/warden-driver-vz`, found
 beside warden. To use the driver with another `warden`, copy
@@ -107,7 +153,8 @@ does not fail the build. To sign by hand:
 
 ## First-time VZ Setup
 
-After building from source on macOS Apple Silicon:
+After building from source on macOS Apple Silicon (with a driver
+[from a release](#from-a-release), only the second command, as `sudo warden`):
 
 ```sh
 make build                                     # Builds warden-driver-vz, signs it, and builds warden beside it
