@@ -18,7 +18,8 @@ virtualization entitlement, and warden is neither.
 ```
 vz run (warden-driver-vz, one process per build):
     refuse a host that is not Apple Silicon macOS, a driver built without
-        cgo, and a driver without the virtualization entitlement
+        cgo, one built without its guest files (make build embeds them),
+        and one without the virtualization entitlement
     read the relay's five keys, and refuse a size of its VM that
         Virtualization.framework does not allow on this Mac; nothing is
         downloaded (the probe and doctor stop here with the checks below)
@@ -63,6 +64,14 @@ vz run (warden-driver-vz, one process per build):
     report the environment started; wait for warden's stop
     stop the build VM, then the relay VM; close both ends; remove the work
         directory
+
+vz image-prepare (sudo warden image prepare --driver vz):
+    refuse the host and the driver as run does, and then a user who is not
+        root, before any download
+    restore the source's image, or refresh one that is prepared: write the
+        LaunchDaemon, the boot script and the warden-io the driver embeds
+        into its disk, the only copy the driver knows
+    record the image and its link-channel stamp; make it the active image
 
 vz reap <id> (warden clean, and warden after it kills a driver):
     no state file -> removed 0: run made nothing

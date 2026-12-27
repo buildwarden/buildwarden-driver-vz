@@ -45,7 +45,10 @@ program installed; the image it prepares is still named `macos`.
 - A `warden-driver-vz` built without cgo is refused:
   `ERROR: this warden-driver-vz was built without cgo, so it cannot run vz builds`,
   with `To fix: build it from source on this Mac (xcode-select --install, then make build), or use --driver container or --driver qemu`
-
+- A `warden-driver-vz` built without its guest files, as a plain `go build`
+  makes it, is refused by every build, `doctor` and `image prepare`:
+  `ERROR: this warden-driver-vz was built without its guest files`, with
+  `To fix: build it with 'make build' in buildwarden-driver-vz, which embeds them`
 - `warden` later than 0.7.0-dev.8: that one and any older one refuse the
   driver, whose `describe` states its host and its guest in fields they do not
   know. `make build` builds one at the version this repository pins
@@ -75,16 +78,21 @@ make build
 
 | Binary | Description |
 |--------|-------------|
-| `dist/warden-driver-vz` | The vz driver, built with cgo and codesigned with the virtualization entitlement |
+| `dist/warden-driver-vz` | The vz driver, built with cgo and codesigned with the virtualization entitlement. It is one file: the `warden-io` that `image prepare` installs into the macOS image is embedded in it |
 | `dist/warden` | `warden`, at the BuildWarden version `go.mod` pins, built without cgo and not signed; it finds the driver beside itself |
-| `dist/warden-io-darwin-arm64` | The agent `image prepare` installs into the macOS image, from beside the driver |
 
 `dist/warden driver list` shows `vz` at `dist/warden-driver-vz`, found
-beside warden. To use the driver with another `warden`, put
-`warden-driver-vz` and `warden-io-darwin-arm64` beside it, or both in a
-directory on `PATH`. The relay is not built here: the driver takes
-[a release of it](#the-relay). A driver from before it did left
-`dist/warden-relay-darwin-arm64`, which nothing reads now. On any other host
+beside warden. To use the driver with another `warden`, copy
+`warden-driver-vz`, that one file, beside it or into a directory on `PATH`.
+
+`make build` first runs `make assets`, which makes the driver's one guest file,
+`warden-io` for the macOS guest, at the BuildWarden version `go.mod` pins. The
+driver takes it from itself and looks nowhere else: not beside itself, in a
+cache or in a source tree.
+
+The relay is not built here: the driver takes [a release of it](#the-relay).
+Older versions of `make build` left `dist/warden-relay-darwin-arm64` and
+`dist/warden-io-darwin-arm64`, which nothing reads now. On any other host
 `make build` builds nothing, and says so with exit 2:
 
 ```

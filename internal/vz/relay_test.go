@@ -39,11 +39,13 @@ func settingsOf(t *testing.T, command, body string) (driver.Settings, string) {
 	return set, file
 }
 
-// useMac makes this host a Mac that can run the driver and gives a VM at most
+// useMac makes this host a Mac, and this a driver make build made, and gives a VM at most
 // cpus and memory MiB.
 func useMac(t *testing.T, cpus, memory int) {
 	t.Helper()
 	replace(t, &platformCheck, func() error { return nil })
+	replace(t, &signatureCheck, func() error { return nil })
+	haveWardenIO(t, "")
 	replace(t, &hostVMLimits, func() (int, int, error) { return cpus, memory, nil })
 }
 

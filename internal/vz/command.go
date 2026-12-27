@@ -165,8 +165,9 @@ func doctor(_ context.Context, req *drivercmd.DoctorRequest) (bool, error) {
 // prepare is image-prepare: it restores or refreshes a macOS base image in
 // the invoking user's cache and makes it the active image
 // (ImageCache.Prepare). Every path writes root-owned files into the image,
-// and restoring needs the virtualization entitlement: both are checked
-// before anything is downloaded.
+// installs the warden-io the driver embeds, and restoring needs the
+// virtualization entitlement: all three are checked before anything is
+// downloaded.
 func prepare(_ context.Context, req *drivercmd.PrepareRequest) (string, error) {
 	if req.OS != imageOS {
 		return "", driver.Fixable("ask for the os "+imageOS,

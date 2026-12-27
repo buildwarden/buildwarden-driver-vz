@@ -8,26 +8,41 @@ KIT := github.com/buildwarden/buildwarden
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 
-.PHONY: build sign test lint driver-conformance build-link relay-vm-size relay-vm-reset tidy clean
+.PHONY: build assets sign test-assets test lint driver-conformance build-link relay-vm-size relay-vm-reset tidy clean
 
-# On an Apple Silicon Mac: dist/warden-driver-vz with cgo, signed with the
-# virtualization entitlement; and from the pin, without cgo, dist/warden for
-# the host and the warden-io image prepare finds beside the driver.
-# dist/warden finds the driver beside itself. It sets no version: the driver
-# says dev. On any other host it builds nothing and says so.
+# The driver's one guest file, where it embeds it from; it is not tracked.
+GUESTFILES := internal/vz/guestfiles
+
+# On an Apple Silicon Mac: dist/warden-driver-vz with cgo, one file with its
+# guest files inside, signed with the virtualization entitlement; and from the
+# pin, without cgo, dist/warden for the host, which finds the driver beside
+# itself. It sets no version: the driver says dev. On any other host it builds
+# nothing and says so.
 ifeq ($(UNAME_S)/$(UNAME_M),Darwin/arm64)
-build:
+build: assets
 	@mkdir -p dist
-	CGO_ENABLED=1 go build -o dist/warden-driver-vz ./cmd/warden-driver-vz
+	CGO_ENABLED=1 go build -tags guestfiles -o dist/warden-driver-vz ./cmd/warden-driver-vz
 	@$(MAKE) sign
 	CGO_ENABLED=0 go build -o dist/warden $(KIT)/cmd/warden
-	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o dist/warden-io-darwin-arm64 \
-		$(KIT)/cmd/warden-io
 else
 build:
 	@echo "warden-driver-vz builds only on an Apple Silicon Mac (cgo, Virtualization.framework); make test and make lint run on any host" >&2
 	@exit 2
 endif
+
+# warden-io for the macOS guest, from the pin, which image prepare installs.
+# Any host can make it. The old file goes first, so that none outlives a make
+# that failed and the driver's build then stops on it.
+assets:
+	rm -f $(GUESTFILES)/warden-io-darwin
+	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
+		-o $(GUESTFILES)/warden-io-darwin $(KIT)/cmd/warden-io
+
+# What the driver embeds, checked in a test build that embeds it, after make
+# assets or make build; an Apple Silicon Mac also runs it. make test needs no
+# guest file.
+test-assets:
+	go test -tags guestfiles ./$(GUESTFILES)
 
 # The vz driver is the one binary that needs cgo and the virtualization
 # entitlement, so it is built on an Apple Silicon Mac only and signed there;
@@ -108,3 +123,4 @@ tidy:
 
 clean:
 	rm -rf dist
+	rm -f $(GUESTFILES)/warden-io-darwin

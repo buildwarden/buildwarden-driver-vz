@@ -88,6 +88,10 @@ jobs:
           test "$(head -n 1 "$RUNNER_TEMP/stderr")" = "$want" ||
             { echo "standard error was:"; cat "$RUNNER_TEMP/stderr"; exit 1; }
           test ! -e dist || { echo "make build-link made dist/"; exit 1; }
+      # The driver itself builds only on a Mac, but what it embeds is made
+      # anywhere: it is the pin's, for the macOS guest.
+      - run: make assets
+      - run: make test-assets
 
   # go.mod and go.sum are what go mod tidy leaves.
   tidy:

@@ -28,7 +28,7 @@ this repository, with Go 1.26 and the Xcode Command Line Tools
 (`xcode-select --install`), on an Apple Silicon Mac:
 
 ```sh
-make build    # dist/warden-driver-vz, signed; dist/warden and warden-io, at the pin
+make build    # dist/warden-driver-vz, one file, signed; dist/warden, at the pin
 dist/warden driver list   # vz: dist/warden-driver-vz, beside warden
 sudo dist/warden image prepare --driver vz   # once: the macOS build image
 dist/warden build --driver vz --script ./build.sh .
@@ -36,8 +36,10 @@ dist/warden build --driver vz --script ./build.sh .
 
 `make build` signs the driver with the virtualization entitlement
 (`entitlements.plist`), ad hoc unless `CODESIGN_IDENTITY` names a
-certificate; `make sign` signs it again. `warden` and `warden-io` are built
-from BuildWarden at the version `go.mod` pins, without cgo. The relay is a
+certificate; `make sign` signs it again. `warden`, and the `warden-io` that
+`make build` embeds in the driver for the macOS image, are built from
+BuildWarden at the version `go.mod` pins, without cgo. The driver is one file,
+and can be copied anywhere by itself. The relay is a
 release of
 [`buildwarden/buildwarden-relay`](https://github.com/buildwarden/buildwarden-relay),
 which the driver downloads ([The relay](docs/guide.md#the-relay)). On any other

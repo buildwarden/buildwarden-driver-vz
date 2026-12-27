@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/buildwarden/buildwarden-driver-vz/internal/vz/guestfiles"
 	"github.com/buildwarden/buildwarden/driver"
 	"github.com/buildwarden/buildwarden/driver/drivercmd"
 	"github.com/buildwarden/buildwarden/driver/relaysource"
@@ -57,13 +58,14 @@ func (d *Driver) cache() *ImageCache {
 	return d.Cache
 }
 
-// Preflight is the vz driver's probe: the platform, the relay VM's size
-// (checkHost), and, for a base image that needs no restore, the image, its
-// link stamp, the host link and the relay's resolvers (which replace
-// req.DNS). An IPSW URL is restored, and so checked, only by Run. It fails
+// Preflight is the vz driver's probe: the platform and the driver's own build,
+// the relay VM's size (checkHost), and, for a base image that needs no
+// restore, the image, its link stamp, the host link and the relay's resolvers
+// (which replace req.DNS). An IPSW URL is restored, and so checked, only by Run. It fails
 // with a fixable platform error on any host but macOS/arm64, and on
 // macOS/arm64 when the driver was built without the Virtualization.framework
-// bindings (cgo) or lacks the virtualization entitlement (see checkPlatform).
+// bindings (cgo) or its guest files, or lacks the virtualization entitlement
+// (see checkPlatform).
 func (d *Driver) Preflight(req *driver.BuildRequest) error {
 	if err := d.checkHost(); err != nil {
 		return err
@@ -78,14 +80,22 @@ func (d *Driver) Preflight(req *driver.BuildRequest) error {
 	return checkRequest(diskImage, d.cache(), req)
 }
 
-// platformCheck is checkPlatform; tests replace it.
-var platformCheck = checkPlatform
+// checkPlatform's three checks, in its order; tests replace them.
+var (
+	platformCheck = func() error {
+		return platformError(runtime.GOOS, runtime.GOARCH, hasBindings)
+	}
+	// wardenIO is the warden-io the driver embeds, and the only place the
+	// driver takes it from (guestfiles).
+	wardenIO       = guestfiles.WardenIO
+	signatureCheck = checkSignature
+)
 
 // checkHost checks what every build needs of this Mac: the platform, and a
 // relay VM's size it can give, of which the release's own figure is judged
 // once the release is here (relayChoice.size).
 func (d *Driver) checkHost() error {
-	if err := platformCheck(); err != nil {
+	if err := checkPlatform(); err != nil {
 		return err
 	}
 	_, err := d.relay.size(nil)
@@ -326,15 +336,27 @@ func buildVMConfig(disk, aux, platformDir string, buildFD, cpus, memoryMB int) m
 }
 
 // checkPlatform refuses the driver unless this host and this build can run
-// it: macOS on Apple Silicon, a build with the bindings, and a driver binary
-// signed with the virtualization entitlement, read from the signature of the
-// driver's own executable. run, its probe, doctor and image-prepare run it
-// first, before any relay, download or VM. A driver that cannot find its own
-// executable path passes the entitlement check.
+// it: macOS on Apple Silicon, a build with the bindings and the guest files,
+// and a driver binary signed with the virtualization entitlement. run, its
+// probe, doctor and image-prepare run it first, before any relay, download or
+// VM. A driver without its guest files is refused by all four, also by a build
+// from a prepared image, which needs none: one rule, and the driver is not one
+// to use. The signature comes last, since a plain go build leaves out both and
+// signing it by hand would not make that driver whole.
 func checkPlatform() error {
-	if err := platformError(runtime.GOOS, runtime.GOARCH, hasBindings); err != nil {
+	if err := platformCheck(); err != nil {
 		return err
 	}
+	if _, err := wardenIO(); err != nil {
+		return err
+	}
+	return signatureCheck()
+}
+
+// checkSignature refuses a driver that is not signed with the virtualization
+// entitlement, read from the signature of its own executable. A driver that
+// cannot find its own executable path passes.
+func checkSignature() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil
