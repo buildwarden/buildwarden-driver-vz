@@ -397,19 +397,20 @@ func PrepareHeadlessImage(diskPath string) error {
 	return nil
 }
 
-// installWardenIO cross-compiles warden-io for darwin/arm64 and installs it
-// into the disk image at /usr/local/bin/warden-io.
+// installWardenIO installs the warden-io the driver embeds into the disk image
+// at /usr/local/bin/warden-io.
 func installWardenIO(mountPoint string) error {
 	binDir := filepath.Join(mountPoint, "usr", "local", "bin")
 	agentBin := filepath.Join(binDir, "warden-io")
 
-	built, err := driver.GuestBinary("warden-io", "darwin", "arm64")
+	data, err := wardenIO()
 	if err != nil {
 		return err
 	}
-	if err := driver.CopyFile(built, agentBin); err != nil {
+	if err := os.WriteFile(agentBin, data, 0o755); err != nil {
 		return err
 	}
+	// An image being refreshed has the file already, with a mode of its own.
 	_ = os.Chmod(agentBin, 0o755)
 	os.Chown(agentBin, 0, 0) //nolint:errcheck
 	return nil

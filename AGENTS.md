@@ -31,6 +31,7 @@ Before pushing, run `make lint` and `make test`, and `make lint` with
 | The relay it runs: the pinned release, its keys, its VM's size, its VM and console | `internal/vz/relay.go`, `relayvm.go`, `console.go`; the release is [`buildwarden/buildwarden-relay`](https://github.com/buildwarden/buildwarden-relay)'s |
 | The build link's native proof, `make build-link` | [`tools/build-link/`](tools/build-link/) |
 | The relay VM's size as its kernel has it, `make relay-vm-size`, and a VM that resets itself, `make relay-vm-reset` | [`tools/relay-vm-size/`](tools/relay-vm-size/) |
+| The guest file the driver embeds, `warden-io` for the macOS image | [`internal/vz/guestfiles/`](internal/vz/guestfiles/), written there untracked by `make assets`, which `make build` runs; nothing else finds a guest file, and a test in `cmd/warden-driver-vz` checks that no file names a lookup of the kit's |
 | The image tooling | [`tools/vz-image-prep/`](tools/vz-image-prep/) |
 | The entitlement `make build` signs the driver with | [`entitlements.plist`](entitlements.plist) |
 | What a user reads | [`docs/guide.md`](docs/guide.md) |
@@ -54,25 +55,31 @@ against the driver built for the host: off an Apple Silicon Mac, the build
 with the stand-ins for its bindings. The driver's own code runs in them
 with VMs that are not real (`internal/vz/relayvm_unix_test.go`), so what only a
 Mac shows is Virtualization.framework's. CI, on Linux only, runs `make lint` for
-Linux, macOS and Windows, `make test` and `go mod tidy`. The cgo build, its
+Linux, macOS and Windows, `make test`, `make assets` with `make test-assets`,
+which checks the file the driver embeds, and `go mod tidy`. The cgo build, its
 signature and the darwin-only tests run in native validation.
 
 How `macos-vz` validates, in the item's worktrees at the pushed heads, with
 no other `warden-driver-vz` on `PATH` and an image prepared in
 `~/.cache/warden/images`:
 
-1. Build: `make build`, `make test` (the darwin-only tests: live `reap`, the
-   main goroutine) and `make lint`. `dist/warden-driver-vz` carries the
+1. Build: `make build`, `make test-assets` (which here also runs the embedded
+   `warden-io`), `make test` (the darwin-only tests: live `reap`, the main
+   goroutine) and `make lint`. `dist/warden-driver-vz` carries the
    entitlement (the profile's check); `dist/warden` carries none and was
    built without cgo (`go version -m`). `dist/warden driver list` shows `vz`
    at `dist/warden-driver-vz`, beside warden.
 2. A build: `dist/warden build --driver vz` of a script that fetches over
    HTTPS runs to its end, `warden inspect` verifies its ledger, and
    `driver.json` names the driver, its digest and `found: beside-warden`.
-3. Image prepare: `sudo dist/warden image prepare --driver vz` refreshes the
-   active image in place, installing `warden-io` from beside the driver, and
-   a build from it passes with `prepared by warden dev`. A session that
-   cannot run `sudo` gives the step back with the reason.
+3. Image prepare, the one case that needs `sudo`, with case 13's two
+   directories: `sudo env PATH="<the driver's>:/usr/bin:/bin:/usr/sbin:/sbin"
+   <warden's>/warden image prepare --driver vz` refreshes the active image in
+   place, and a build from it as in case 13 passes with `prepared by warden
+   dev` and prints the digest of `internal/vz/guestfiles/warden-io-darwin`. A
+   session that cannot run `sudo` runs every other case first, leaves the two
+   directories and gives the step back with that command, for Jeff to run in
+   Terminal; the build after it needs no `sudo`.
 4. Ends: `kill -9` of `warden` mid-build, after which the driver tears down
    by itself; `kill -9` of the driver alone, after which `warden` reaps; the
    driver stopped with `kill -STOP` and `warden` killed, after which `warden
@@ -131,6 +138,30 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
     passes. `relay_memory_mb = 256` and a `relay_cpus` above
     what Virtualization.framework allows are each refused with no VM started,
     and `relay_cpus = 0` by `doctor`.
+13. One file, without `sudo`:
+    - After `make build`, copy the driver into an empty directory and `warden`
+      into another, neither with a source tree above it. With `PATH` the
+      driver's directory and `/usr/bin:/bin:/usr/sbin:/sbin`, so no `go`:
+      `doctor` ends with `ok`; a build from the active image passes, with
+      `warden inspect`, its script printing `shasum -a 256
+      /usr/local/bin/warden-io`, the image's own; `driver.json` names that
+      copy; and `image prepare` is refused for want of root, which it checks
+      after its guest files. The driver's directory still holds one file.
+    - The driver holds the file `make assets` made, whole: `python3 -c 'import
+      sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); sys.exit(f not
+      in d)' <the driver> internal/vz/guestfiles/warden-io-darwin` exits 0.
+    - A driver made by plain `go build ./cmd/warden-driver-vz` is refused by
+      `doctor`, a build and `image prepare` with `this warden-driver-vz was
+      built without its guest files` and its fix, and again once signed as
+      `make sign` signs, with no VM started.
+    - Where case 3 waits for `sudo`, the embedded `warden-io` in a guest: clone
+      the active image's directory (`cp -cR`) outside the cache, attach the
+      clone's `disk.img` (`hdiutil attach -nobrowse`), copy
+      `warden-io-darwin` over `usr/local/bin/warden-io` of its `Data` volume,
+      detach it, and build with `--image <the clone>/disk.img`: it passes and
+      prints that file's digest. It stands in for no part of case 3, which
+      alone shows the driver's own install. If macOS refuses the attach or the
+      copy, record that and go on. Remove the clone.
 
 ## Working here
 
