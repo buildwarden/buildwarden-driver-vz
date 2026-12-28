@@ -1,26 +1,32 @@
 name: release
 
-# The half of a release that needs no Mac (docs/releasing.md): a pushed tag
-# makes a draft release with its notes and the licence texts of what the driver
-# holds. The driver itself is built, signed and checked on an Apple Silicon
-# Mac, by make release, which adds it and its registry entry to the draft and
-# publishes it. Nothing here builds the driver or publishes a release.
-# vX.Y.Z-dev.N and vX.Y.Z-rc.N, on program/componentization, are pre-releases;
-# vX.Y.Z, on main, is a release; any other tag fails before anything is made.
-# Anyone with write access can push a pre-release's tag; the repository's tag
-# rules reserve vX.Y.Z.
+# A release of the driver (docs/releasing.md): a pushed tag builds and signs the
+# driver's file on a Mac, checks that exact file, the driver contract's static
+# tier included, makes its registry entry from the file's own describe, and
+# publishes it. vX.Y.Z-dev.N and vX.Y.Z-rc.N, on program/componentization, are
+# pre-releases; vX.Y.Z, on main, is a release; any other tag fails before
+# anything is built. Anyone with write access can push a pre-release's tag, and
+# so publish one; the repository's tag rules reserve vX.Y.Z.
 #
 # On a pull request labelled `release` it is a dry run: everything but the
-# tag's check and the draft, of the pull request's head and not of its merge.
-# The version is 0.0.0-dryrun, which no tag can release. The Mac's half has a
-# dry run of its own, make release-dry-run.
+# tag's check and the publish job, of the pull request's head and not of its
+# merge, so that its file is that of the commit macos-vz validates. Its version
+# is 0.0.0-dryrun, which no tag can release, and its entry names an address
+# that does not exist.
+#
+# The build job is the one job of this repository on a GitHub Mac
+# (tools/release checks): CI is ci.yml's, on Linux, and the tests that need a
+# Mac are macos-vz's. GitHub's Macs cannot start a VM, so no build is run here.
 #
 # Hardening as ci.yml's: a read-only token and no secret, no
 # pull_request_target, checkouts without persisted credentials, actions pinned
 # by full commit SHA, a timeout on every job. Besides: no cache is restored, so
-# nothing a pull request or a trunk's run wrote is in a release; and the draft
-# job, the only one whose token can write, runs only on a tag, checks out
-# nothing and runs nothing of this repository.
+# nothing a pull request or a trunk's run wrote is in a release; and the
+# publish job, the only one whose token can write, runs only on a tag, checks
+# out nothing and runs nothing of this repository.
+#
+# tools/release/release_test.go runs the steps that have a name, taken from
+# this file, with stand-ins for GitHub, Go and Apple's tools.
 
 on:
   pull_request:
@@ -35,9 +41,9 @@ permissions:
   contents: read
 
 # Only a new push to a pull request cancels a run, that of its older head: a
-# cancelled run counts as red at its head. A tag's run is never cancelled.
-# Another label's event, whose jobs are all skipped, has a group of its own, so
-# that it neither cancels nor waits.
+# cancelled run counts as red at its head. A tag's run is never cancelled, so
+# that none stops half published. Another label's event, whose jobs are all
+# skipped, has a group of its own, so that it neither cancels nor waits.
 concurrency:
   group: release-${{ github.event.action == 'labeled' && github.event.label.name != 'release' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event.action == 'synchronize' }}
@@ -47,27 +53,27 @@ env:
   SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
-  prepare:
+  check:
     # A `labeled` event starts a dry run only when the label is `release`.
     if: github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'release') && (github.event.action != 'labeled' || github.event.label.name == 'release'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      REPO: https://github.com/${{ github.repository }}
-      FILE: warden-driver-vz-darwin-arm64
-      ENTRY: registry-entry-vz-darwin-arm64.json
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       # Every branch, for check-tag to find the tag's commit on its own.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ env.SHA }}
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - if: github.event_name == 'push'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
-      - env:
+      - id: version
+        env:
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.ref_name }}
         run: |
@@ -75,44 +81,119 @@ jobs:
           if [ "$EVENT" = push ]; then
             version=$(go tool driver-release check-tag "$TAG")
           fi
-          echo "VERSION=$version" | tee -a "$GITHUB_ENV"
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+  # The file checked here is the one uploaded: no later job builds one. The
+  # driver has one platform, so all of a release is made on its machine. The
+  # label macos-26 is Apple silicon; macos-26-intel is not.
+  build:
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      REPO: https://github.com/${{ github.repository }}
+    # bash named here has pipefail, which the default shell has not.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # What the file is built with: GitHub updates the image, its Xcode too.
+      - run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --show-sdk-version
+          clang --version
+          go version
+          go env -changed
+      - run: make build VERSION="$VERSION"
+      # The guest file inside, which a Mac also runs.
+      - run: make test-assets
+      # make sign only warns when codesign fails, so the signature is checked
+      # here. The rest is what the file says of itself: the oldest macOS it is
+      # for (the Makefile's MACOS, and the notes below), and the commit it was
+      # built from, with nothing changed.
+      - name: Check the driver
+        run: |
+          driver=dist/warden-driver-vz
+          says() {
+            if ! grep -Eq -- "$2" "$RUNNER_TEMP/$1"; then
+              echo "::error::the driver $3"
+              exit 1
+            fi
+          }
+          codesign --verify --strict --verbose=2 "$driver"
+          codesign -d --verbose=2 --entitlements - "$driver" 2>&1 | tee "$RUNNER_TEMP/signature"
+          says signature 'com\.apple\.security\.virtualization' 'is not signed with the virtualization entitlement'
+          xcrun vtool -show-build "$driver" | tee "$RUNNER_TEMP/macos"
+          says macos '^ *minos 13\.0$' 'does not say that it is for macOS 13 or later'
+          go version -m "$driver" | tee "$RUNNER_TEMP/built"
+          says built "vcs\.revision=$SHA\$" "does not say that it was built from $SHA"
+          says built 'vcs\.modified=false$' 'does not say that it was built with nothing changed'
+      - run: make driver-conformance DRIVER_CONFORMANCE_FLAGS="--tier static"
+      # That same file, by its name in a release, and its entry, from its own
+      # describe; check then runs describe again and compares.
+      - run: |
+          file=release/warden-driver-vz-darwin-arm64
+          mkdir release
+          cp dist/warden-driver-vz "$file"
+          "$file" describe
+          go tool driver-release entry -name vz -url "$REPO/releases/download/v$VERSION" -o release "$file"
+          cat release/registry-entry-vz-darwin-arm64.json
+          go tool driver-release check release/registry-entry-vz-darwin-arm64.json "$file"
       # The driver holds itself and the warden-io of the macOS image. A module
       # with no licence text stops this.
       - run: |
-          mkdir draft
-          go tool driver-release licenses -o draft/third-party-licenses.txt \
+          go tool driver-release licenses -o release/third-party-licenses.txt \
             ./cmd/warden-driver-vz github.com/buildwarden/buildwarden/cmd/warden-io
-          grep '^==== ' draft/third-party-licenses.txt
-      # The release's notes, which the draft job takes as they are. They are
-      # read once the Mac's half has published the release, and so say what
-      # that has done by then.
+          grep '^==== ' release/third-party-licenses.txt
+      # The release's notes, which the publish job takes as they are.
       - run: |
-          cat > draft/notes.md << END
-          The vz driver for \`warden\`, built from $SHA, for a Mac with Apple silicon. \`$FILE\` is the driver itself, with the \`warden-io\` it installs in the macOS image inside. It was built on a Mac and signed there with the virtualization entitlement, and the driver contract's static checks passed on this file before it was published. It is not notarized.
+          file=warden-driver-vz-darwin-arm64
+          entry=registry-entry-vz-darwin-arm64.json
+          cat << END | tee notes.md
+          The vz driver for \`warden\`, built from $SHA, for a Mac with Apple silicon. \`$file\` is the driver itself, with the \`warden-io\` it installs in the macOS image inside. It was built on GitHub's own Mac and signed there with the virtualization entitlement, and the driver contract's static checks passed on this file before it was published. No build was run with it there, as GitHub's Macs cannot start a VM. It is not notarized.
 
           It needs macOS 13 or later, and \`warden\` v0.7.0-dev.9 or later. To install it:
 
           \`\`\`sh
-          curl -fLO $REPO/releases/download/v$VERSION/$FILE
-          curl -fLO $REPO/releases/download/v$VERSION/$ENTRY
-          grep "sha256:\$(shasum -a 256 $FILE | cut -d' ' -f1)\"" $ENTRY
+          curl -fLO $REPO/releases/download/v$VERSION/$file
+          curl -fLO $REPO/releases/download/v$VERSION/$entry
+          grep "sha256:\$(shasum -a 256 $file | cut -d' ' -f1)\"" $entry
           \`\`\`
 
           The last line prints the entry's \`location\` when the file has the digest there, and nothing when it has not. Then \`chmod +x\` the file and save it as \`warden-driver-vz\` beside \`warden\`, in place of the old copy that a \`warden\` built from source has there. [The guide]($REPO/blob/v$VERSION/docs/guide.md#from-a-release) has the rest.
 
-          \`$ENTRY\` is the file's entry for a driver registry. \`third-party-licenses.txt\` has the licences of what is inside the driver.
+          \`$entry\` is the file's entry for a driver registry. \`third-party-licenses.txt\` has the licences of what is inside the driver.
           END
-          cat draft/notes.md
+      # To compare with what a download of the artifact, or a release, gives.
+      - working-directory: release
+        run: shasum -a 256 *
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: draft
-          path: draft
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release
+          path: release
           if-no-files-found: error
           retention-days: 14
 
-  draft:
+  publish:
     if: github.event_name == 'push'
-    needs: prepare
+    needs: [check, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -121,18 +202,43 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
-    # bash named here has pipefail, which the default shell has not.
+    # Every step runs beside the release's files. bash named here has pipefail,
+    # which the default shell has not: a pipeline that cannot read its input
+    # stops the job, not only its last command.
     defaults:
       run:
         shell: bash
+        working-directory: release
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: draft
-          path: draft
-      # A published release is refused, and a draft, which an earlier run of
-      # this tag left, is replaced.
-      - run: |
+          name: release
+          path: release
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: notes
+      # The files are exactly a release's three, and the driver is the one its
+      # entry names, in this release, by the digest the checks left there.
+      - name: Check the files
+        run: |
+          file=warden-driver-vz-darwin-arm64
+          entry=registry-entry-vz-darwin-arm64.json
+          sum=$(sha256sum "$file" | cut -d' ' -f1)
+          want="https://github.com/$GH_REPO/releases/download/$TAG/$file#sha256:$sum"
+          have=$(jq -r .location "$entry")
+          if [ "$have" != "$want" ]; then
+            echo "::error::$entry has the location $have, and $file is $want"
+            exit 1
+          fi
+          if ! diff <(printf '%s\n' "$file" "$entry" third-party-licenses.txt | sort) \
+            <(find . -mindepth 1 -printf '%P\n' | sort); then
+            echo "::error::the files are not exactly those of a release: see above"
+            exit 1
+          fi
+      # A release is published whole, once: a published one is refused, and a
+      # draft, which a run that failed here left, is replaced.
+      - name: Remove a failed run's draft
+        run: |
           releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | "\(.draft) \(.id)"')
           while read -r draft id; do
             [ -n "$id" ] || continue
@@ -142,8 +248,17 @@ jobs:
             fi
             gh api --method DELETE "repos/$GH_REPO/releases/$id"
           done <<< "$releases"
-      - run: |
+      # Nobody sees the draft until every file is in it, with GitHub's own
+      # digests those of the files here. A tag with a suffix is a pre-release,
+      # and never the latest.
+      - name: Publish
+        run: |
           kind=()
-          case "$TAG" in *-*) kind=(--prerelease) ;; esac
-          gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file draft/notes.md "${kind[@]}" draft/third-party-licenses.txt
-          echo "The draft of $TAG is made. On an Apple Silicon Mac, with the tag checked out: \`make release TAG=$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          case "$TAG" in *-*) kind=(--prerelease --latest=false) ;; esac
+          gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file ../notes.md "${kind[@]}" ./*
+          if ! diff <(sha256sum -- * | sort) \
+            <(gh release view "$TAG" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | sort); then
+            echo "::error::nothing is published: the draft's files are not those checked: see above"
+            exit 1
+          fi
+          gh release edit "$TAG" --draft=false "${kind[@]}"

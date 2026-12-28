@@ -8,7 +8,7 @@ KIT := github.com/buildwarden/buildwarden
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 
-.PHONY: build assets sign test-assets test lint driver-conformance build-link relay-vm-size relay-vm-reset release release-dry-run tidy clean
+.PHONY: build assets sign test-assets test lint driver-conformance build-link relay-vm-size relay-vm-reset tidy clean
 
 # The driver's one guest file, where it embeds it from; it is not tracked.
 GUESTFILES := internal/vz/guestfiles
@@ -20,13 +20,21 @@ GUESTFILES := internal/vz/guestfiles
 # (docs/releasing.md); unset, the driver says dev. -trimpath leaves the
 # builder's paths out of the driver. On any other host it builds nothing and
 # says so.
+# MACOS is the oldest macOS the driver is for, which the file states. Without
+# it clang states the builder's own, a later one, and takes any newer call of
+# Apple's without a warning. It goes in cgo's flags, which Go's build cache
+# knows, as it does not know MACOSX_DEPLOYMENT_TARGET; -O2 -g is Go's default.
+MACOS := 13.0
 VERSION ?=
 VERSION_FLAGS := $(if $(VERSION),-ldflags "-X \
 	github.com/buildwarden/buildwarden-driver-vz/internal/vz.Version=$(VERSION)")
 ifeq ($(UNAME_S)/$(UNAME_M),Darwin/arm64)
 build: assets
 	@mkdir -p dist
-	CGO_ENABLED=1 go build -tags guestfiles -trimpath $(VERSION_FLAGS) \
+	CGO_ENABLED=1 \
+		CGO_CFLAGS="$${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=$(MACOS)" \
+		CGO_LDFLAGS="$${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=$(MACOS)" \
+		go build -tags guestfiles -trimpath $(VERSION_FLAGS) \
 		-o dist/warden-driver-vz ./cmd/warden-driver-vz
 	@$(MAKE) sign
 	CGO_ENABLED=0 go build -o dist/warden $(KIT)/cmd/warden
@@ -123,17 +131,6 @@ relay-vm-size relay-vm-reset:
 		./tools/relay-vm-size
 	cd dist/$@/root && echo init | cpio -o -H newc \
 		> ../release/linux-vm_arm64_initramfs
-
-# On an Apple Silicon Mac, after the pushed tag TAG has made its draft release:
-# build, sign and check that tag's driver, add it to the draft and publish.
-# release-dry-run does the same up to the upload, of this checkout's commit,
-# and leaves the files in dist/release (docs/releasing.md).
-release:
-	@test -n "$(TAG)" || { echo "make release needs TAG=<a pushed tag, as v1.0.0-dev.1>" >&2; exit 2; }
-	tools/release/release.sh "$(TAG)"
-
-release-dry-run:
-	tools/release/release.sh -dry-run
 
 tidy:
 	go mod tidy
