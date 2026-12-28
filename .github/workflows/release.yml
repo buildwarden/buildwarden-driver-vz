@@ -1,0 +1,149 @@
+name: release
+
+# The half of a release that needs no Mac (docs/releasing.md): a pushed tag
+# makes a draft release with its notes and the licence texts of what the driver
+# holds. The driver itself is built, signed and checked on an Apple Silicon
+# Mac, by make release, which adds it and its registry entry to the draft and
+# publishes it. Nothing here builds the driver or publishes a release.
+# vX.Y.Z-dev.N and vX.Y.Z-rc.N, on program/componentization, are pre-releases;
+# vX.Y.Z, on main, is a release; any other tag fails before anything is made.
+# Anyone with write access can push a pre-release's tag; the repository's tag
+# rules reserve vX.Y.Z.
+#
+# On a pull request labelled `release` it is a dry run: everything but the
+# tag's check and the draft, of the pull request's head and not of its merge.
+# The version is 0.0.0-dryrun, which no tag can release. The Mac's half has a
+# dry run of its own, make release-dry-run.
+#
+# Hardening as ci.yml's: a read-only token and no secret, no
+# pull_request_target, checkouts without persisted credentials, actions pinned
+# by full commit SHA, a timeout on every job. Besides: no cache is restored, so
+# nothing a pull request or a trunk's run wrote is in a release; and the draft
+# job, the only one whose token can write, runs only on a tag, checks out
+# nothing and runs nothing of this repository.
+
+on:
+  pull_request:
+    # Not `opened`: a pull request opened with the label fires `labeled` too,
+    # and the second run would cancel the first at the same head.
+    types: [labeled, reopened, synchronize]
+    branches: [main, 'program/**']
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# Only a new push to a pull request cancels a run, that of its older head: a
+# cancelled run counts as red at its head. A tag's run is never cancelled.
+# Another label's event, whose jobs are all skipped, has a group of its own, so
+# that it neither cancels nor waits.
+concurrency:
+  group: release-${{ github.event.action == 'labeled' && github.event.label.name != 'release' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
+env:
+  # The commit released: the tag's, or the pull request's head.
+  SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  prepare:
+    # A `labeled` event starts a dry run only when the label is `release`.
+    if: github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'release') && (github.event.action != 'labeled' || github.event.label.name == 'release'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      REPO: https://github.com/${{ github.repository }}
+      FILE: warden-driver-vz-darwin-arm64
+      ENTRY: registry-entry-vz-darwin-arm64.json
+    steps:
+      # Every branch, for check-tag to find the tag's commit on its own.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=0.0.0-dryrun
+          if [ "$EVENT" = push ]; then
+            version=$(go tool driver-release check-tag "$TAG")
+          fi
+          echo "VERSION=$version" | tee -a "$GITHUB_ENV"
+      # The driver holds itself and the warden-io of the macOS image. A module
+      # with no licence text stops this.
+      - run: |
+          mkdir draft
+          go tool driver-release licenses -o draft/third-party-licenses.txt \
+            ./cmd/warden-driver-vz github.com/buildwarden/buildwarden/cmd/warden-io
+          grep '^==== ' draft/third-party-licenses.txt
+      # The release's notes, which the draft job takes as they are. They are
+      # read once the Mac's half has published the release, and so say what
+      # that has done by then.
+      - run: |
+          cat > draft/notes.md << END
+          The vz driver for \`warden\`, built from $SHA, for a Mac with Apple silicon. \`$FILE\` is the driver itself, with the \`warden-io\` it installs in the macOS image inside. It was built on a Mac and signed there with the virtualization entitlement, and the driver contract's static checks passed on this file before it was published. It is not notarized.
+
+          It needs macOS 13 or later, and \`warden\` v0.7.0-dev.9 or later. To install it:
+
+          \`\`\`sh
+          curl -fLO $REPO/releases/download/v$VERSION/$FILE
+          curl -fLO $REPO/releases/download/v$VERSION/$ENTRY
+          grep "sha256:\$(shasum -a 256 $FILE | cut -d' ' -f1)\"" $ENTRY
+          \`\`\`
+
+          The last line prints the entry's \`location\` when the file has the digest there, and nothing when it has not. Then \`chmod +x\` the file and save it as \`warden-driver-vz\` beside \`warden\`, in place of the old copy that a \`warden\` built from source has there. [The guide]($REPO/blob/v$VERSION/docs/guide.md#from-a-release) has the rest.
+
+          \`$ENTRY\` is the file's entry for a driver registry. \`third-party-licenses.txt\` has the licences of what is inside the driver.
+          END
+          cat draft/notes.md
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: draft
+          path: draft
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    if: github.event_name == 'push'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    # bash named here has pipefail, which the default shell has not.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: draft
+          path: draft
+      # A published release is refused, and a draft, which an earlier run of
+      # this tag left, is replaced.
+      - run: |
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | "\(.draft) \(.id)"')
+          while read -r draft id; do
+            [ -n "$id" ] || continue
+            if [ "$draft" != true ]; then
+              echo "::error::$TAG is already released, and a release is never replaced: tag another version"
+              exit 1
+            fi
+            gh api --method DELETE "repos/$GH_REPO/releases/$id"
+          done <<< "$releases"
+      - run: |
+          kind=()
+          case "$TAG" in *-*) kind=(--prerelease) ;; esac
+          gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file draft/notes.md "${kind[@]}" draft/third-party-licenses.txt
+          echo "The draft of $TAG is made. On an Apple Silicon Mac, with the tag checked out: \`make release TAG=$TAG\`" >> "$GITHUB_STEP_SUMMARY"
