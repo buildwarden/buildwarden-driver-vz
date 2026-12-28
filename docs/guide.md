@@ -26,8 +26,8 @@ prepares is still named `macos`.
 
 ## Requirements
 
-- macOS on Apple Silicon (arm64). Virtualization.framework is built into
-  macOS
+- macOS 13 or later on Apple Silicon (arm64). Virtualization.framework is
+  built into macOS
 - The vz driver, the program `warden-driver-vz`, beside `warden` or on
   `PATH`: [from a release](#from-a-release) of this repository, or built here
   with `make build`, with cgo (which needs the Xcode Command Line Tools,

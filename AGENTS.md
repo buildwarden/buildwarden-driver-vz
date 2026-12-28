@@ -34,7 +34,7 @@ Before pushing, run `make lint` and `make test`, and `make lint` with
 | The guest file the driver embeds, `warden-io` for the macOS image | [`internal/vz/guestfiles/`](internal/vz/guestfiles/), written there untracked by `make assets`, which `make build` runs; nothing else finds a guest file, and a test in `cmd/warden-driver-vz` checks that no file names a lookup of the kit's |
 | The image tooling | [`tools/vz-image-prep/`](tools/vz-image-prep/) |
 | The entitlement `make build` signs the driver with | [`entitlements.plist`](entitlements.plist) |
-| How the driver is released: tags, the Mac's half, a dry run | [`docs/releasing.md`](docs/releasing.md); `.github/workflows/release.yml` makes the draft and [`tools/release/release.sh`](tools/release/), run by `make release`, publishes it; the steps common to every driver are the kit's `driver-release` |
+| How the driver is released: tags, a release's files, a dry run | [`docs/releasing.md`](docs/releasing.md); `.github/workflows/release.yml`, whose steps common to every driver are the kit's `driver-release`, and whose own steps [`tools/release/`](tools/release/) tests |
 | What a user reads | [`docs/guide.md`](docs/guide.md) |
 | The driver's flow, as pseudocode | [`docs/how-it-works.md`](docs/how-it-works.md): a change to the flow updates it in the same change (FLOW-15) |
 | The kit, `warden`, `warden-io` and the contract's suite | `github.com/buildwarden/buildwarden` at the version `go.mod` requires (the kit pin); `make build` and `make driver-conformance` build them from it |
@@ -58,10 +58,11 @@ with VMs that are not real (`internal/vz/relayvm_unix_test.go`), so what only a
 Mac shows is Virtualization.framework's. CI, on Linux only, runs `make lint` for
 Linux, macOS and Windows, `make test`, `make assets` with `make test-assets`,
 which checks the file the driver embeds, and `go mod tidy`. The cgo build, its
-signature and the darwin-only tests run in native validation. `make test` also
-runs `tools/release/release.sh` with stand-ins for GitHub, the build and
-`codesign`. A pull request labelled `release` also gets a dry run of the
-release's half on GitHub.
+signature and the darwin-only tests run in native validation. On
+Linux `make test` also runs the release workflow's own steps with stand-ins for
+GitHub, Go and Apple's tools. A pull request labelled `release` also gets a dry
+run of the release, whose build is the one job on a GitHub Mac: a test in
+`tools/release` keeps every other job off them.
 
 How `macos-vz` validates, in the item's worktrees at the pushed heads, with
 no other `warden-driver-vz` on `PATH` and an image prepared in
@@ -166,27 +167,22 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
       prints that file's digest. It stands in for no part of case 3, which
       alone shows the driver's own install. If macOS refuses the attach or the
       copy, record that and go on. Remove the clone.
-14. A release's file, without `sudo`:
-    - `make release-dry-run` exits 0 and leaves two files in `dist/release`;
-      `git status` is as before. `go tool driver-release check
+14. A release's file, without `sudo`, when the pull request has the label
+    `release`: the artifact `release` of the dry run at the pushed head,
+    downloaded as [`docs/releasing.md`](docs/releasing.md), "A dry run", says,
+    its execute permission restored there. GitHub's Mac made it and started no
+    VM with it.
+    - `go tool driver-release check
       dist/release/registry-entry-vz-darwin-arm64.json
       dist/release/warden-driver-vz-darwin-arm64` passes and says that
       `describe was run`; the entry's `version` is `0.0.0-dryrun`.
-    - The shell's settings do not reach the build (`clean` in `release.sh`):
-      with `dist/release` removed, `CC=/usr/bin/false GOFLAGS=-tags=none make -i
-      release-dry-run` leaves the two files again, and they pass the same check.
-      `CODESIGN_IDENTITY` does reach it: `CODESIGN_IDENTITY=no-such-certificate
-      make release-dry-run` fails with `the driver is not signed with the
-      virtualization entitlement`.
-    - `codesign --verify --strict` passes on that file, and `LC_ALL=C grep -acF "$HOME"`
-      finds 0 lines of it: it does not hold the builder's paths.
+    - `codesign --verify --strict` passes on that file, `codesign -d
+      --entitlements -` shows the virtualization entitlement, `xcrun vtool
+      -show-build` shows `minos 13.0`, and `LC_ALL=C grep -acF /Users/` finds 0
+      lines of it: it does not hold the builder's paths.
     - Copied alone into an empty directory as `warden-driver-vz`, with case
       13's `PATH`: `doctor` ends with `ok`, and a build passes, with `warden
-      inspect`.
-    - `make release TAG=v0.0.0`, a tag that no rule lets release, exits 2 (make's
-      own) with `GitHub has no tag v0.0.0`, or asks for `gh` where the Mac has
-      none. Never give it a tag that exists: with a login that can write, it
-      publishes.
+      inspect`, its `driver.json` naming that copy and its digest.
 
 ## Working here
 

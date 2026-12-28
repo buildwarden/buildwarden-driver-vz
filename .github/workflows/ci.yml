@@ -10,7 +10,7 @@ name: ci
 #
 # Linux only: the cgo build, its signature and the darwin-only tests need an
 # Apple Silicon Mac, and run in native validation on macos-vz (AGENTS.md,
-# Tests).
+# Tests). GitHub's Macs are for release.yml's build alone.
 
 on:
   pull_request:
