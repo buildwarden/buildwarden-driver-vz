@@ -172,6 +172,12 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
       dist/release/registry-entry-vz-darwin-arm64.json
       dist/release/warden-driver-vz-darwin-arm64` passes and says that
       `describe was run`; the entry's `version` is `0.0.0-dryrun`.
+    - The shell's settings do not reach the build (`clean` in `release.sh`):
+      with `dist/release` removed, `CC=/usr/bin/false GOFLAGS=-tags=none make -i
+      release-dry-run` leaves the two files again, and they pass the same check.
+      `CODESIGN_IDENTITY` does reach it: `CODESIGN_IDENTITY=no-such-certificate
+      make release-dry-run` fails with `the driver is not signed with the
+      virtualization entitlement`.
     - `codesign --verify --strict` passes on that file, and `LC_ALL=C grep -acF "$HOME"`
       finds 0 lines of it: it does not hold the builder's paths.
     - Copied alone into an empty directory as `warden-driver-vz`, with case

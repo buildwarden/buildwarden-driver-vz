@@ -26,11 +26,21 @@ const (
 	licenses = "third-party-licenses.txt"
 	tag      = "v1.0.0-dev.1"
 
-	// envDir is the scratch directory of a test, which the stand-ins keep
-	// github.json and calls in; envFault is what goes wrong in the run.
-	envDir   = "WARDEN_TEST_RELEASE_DIR"
-	envFault = "WARDEN_TEST_RELEASE_FAULT"
+	// identity is the caller's CODESIGN_IDENTITY, which does reach the build,
+	// whole.
+	identity = "Developer ID Application: A Person (0000000000)"
 )
+
+// callers are what the caller's shell may export and no command that builds,
+// signs or checks the driver may see: each could change the file or skip a
+// check. The last means nothing, so only an environment that is written in
+// full, and not one with known names taken out, keeps it away.
+var callers = map[string]string{
+	"GOFLAGS": "-tags=other", "GOEXPERIMENT": "other", "GOARM64": "v9.0",
+	"CGO_CPPFLAGS": "-DOTHER", "CC": "other-cc", "SDKROOT": "/other",
+	"MAKEFLAGS": "i", "MFLAGS": "-i", "KIT": "example.invalid/kit",
+	"WARDEN_TEST_CALLER": "1",
+}
 
 // stands are the programs the test binary stands in for.
 var stands = map[string]func(args []string, fault string) error{
@@ -47,15 +57,40 @@ func TestMain(m *testing.M) {
 	if name != "uname" {
 		record(name + " " + strings.Join(os.Args[1:], " "))
 	}
-	if err := stand(os.Args[1:], os.Getenv(envFault)); err != nil {
+	fault, err := os.ReadFile(filepath.Join(standDir(), "fault"))
+	if err == nil && (name == "make" || name == "go" || name == "codesign") {
+		err = checkEnvironment()
+	}
+	if err == nil {
+		err = stand(os.Args[1:], string(fault))
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	os.Exit(0)
 }
 
+// standDir is the scratch directory of the test a stand-in runs in, which has
+// the fault of the run and keeps github.json and calls. A stand-in finds it by
+// its own place, first in PATH, as the script gives some of them no other
+// variable of the test's.
+func standDir() string { return filepath.Dir(filepath.SplitList(os.Getenv("PATH"))[0]) }
+
+func checkEnvironment() error {
+	for name := range callers {
+		if value, ok := os.LookupEnv(name); ok {
+			return fmt.Errorf("the caller's %s=%s reached the build", name, value)
+		}
+	}
+	if got := os.Getenv("CODESIGN_IDENTITY"); got != identity {
+		return fmt.Errorf("CODESIGN_IDENTITY is %q, want the caller's %q", got, identity)
+	}
+	return nil
+}
+
 func record(call string) {
-	f, err := os.OpenFile(filepath.Join(os.Getenv(envDir), "calls"),
+	f, err := os.OpenFile(filepath.Join(standDir(), "calls"),
 		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err == nil {
 		_, err = fmt.Fprintln(f, call)
@@ -82,7 +117,8 @@ func fakeUname(args []string, fault string) error {
 // built from.
 func fakeMake(args []string, fault string) error {
 	dir, target := args[1], args[2]
-	if target == "driver-conformance" && fault == "the static checks fail" {
+	if target == "driver-conformance" && fault == "the static checks fail" ||
+		target == "test-assets" && fault == "the embedded files are wrong" {
 		return fmt.Errorf("make: %s failed", target)
 	}
 	if target != "build" {
@@ -138,6 +174,9 @@ func fakeGo(args []string, fault string) error {
 }
 
 func fakeCodesign(args []string, fault string) error {
+	if args[0] == "--verify" && fault == "a broken signature" {
+		return fmt.Errorf("codesign: invalid signature")
+	}
 	if args[0] == "-d" && fault != "no entitlement" {
 		fmt.Fprintln(os.Stderr, "com.apple.security.virtualization")
 	}
@@ -156,7 +195,7 @@ func digest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(
 // fakeGH answers the script's calls from github.json, printing what the script's
 // --jq makes of GitHub's answer. A release's ID is its place there.
 func fakeGH(args []string, fault string) error {
-	state := filepath.Join(os.Getenv(envDir), "github.json")
+	state := filepath.Join(standDir(), "github.json")
 	data, err := os.ReadFile(state)
 	if err != nil {
 		return err
@@ -250,13 +289,15 @@ func newScene(t *testing.T, tagged string, releases ...release) *scene {
 	// The script's clone of GitHub is one of a bare repository here.
 	hub := filepath.Join(dir, "hub")
 	s.env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp,
-		envDir+"="+dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url."+hub+".insteadOf",
 		"GIT_CONFIG_VALUE_0=https://github.com/buildwarden/buildwarden-driver-vz.git",
-		// What the caller's shell may have, which must not reach the build.
-		"GOTOOLCHAIN=local")
+		"GOTOOLCHAIN=local", "CODESIGN_IDENTITY="+identity)
+	for name, value := range callers {
+		s.env = append(s.env, name+"="+value)
+	}
 	data, err := os.ReadFile("release.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -296,8 +337,11 @@ func (s *scene) git(args ...string) {
 // whether it exited 0. It must leave nothing in the temporary directory.
 func (s *scene) run(arg, fault string) (string, bool) {
 	s.t.Helper()
+	if err := os.WriteFile(filepath.Join(s.dir, "fault"), []byte(fault), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
 	cmd := exec.Command("tools/release/release.sh", arg)
-	cmd.Dir, cmd.Env = s.checkout, append(s.env, envFault+"="+fault)
+	cmd.Dir, cmd.Env = s.checkout, s.env
 	out, err := cmd.CombinedOutput()
 	if left, _ := os.ReadDir(filepath.Join(s.dir, "tmp")); len(left) != 0 {
 		s.t.Errorf("the script left %v in the temporary directory", left)
@@ -400,6 +444,10 @@ func TestRefuses(t *testing.T) {
 		{"no draft yet", tag, "", nil, "no draft release of " + tag},
 		{"two drafts", tag, "", []release{draft(), draft()}, "more than one release"},
 		{"already released", tag, "", []release{published}, "is already released"},
+		{"embedded files that fail their test", tag, "the embedded files are wrong",
+			[]release{draft()}, "test-assets failed"},
+		{"a signature that does not hold", tag, "a broken signature", []release{draft()},
+			"invalid signature"},
 		{"unsigned", tag, "no entitlement", []release{draft()}, "is not signed with"},
 		{"built from another commit", tag, "another commit", []release{draft()},
 			"does not say that it was built from"},

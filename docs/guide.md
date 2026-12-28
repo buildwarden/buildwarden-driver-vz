@@ -17,9 +17,12 @@ relay VM. No vmnet entitlement is needed.
 The driver lists one guest OS, `darwin`, the guest it runs, and a build asks
 for it with no `--guest`. `--guest darwin` is accepted; any other guest is
 refused before anything is made, exit 1, for example `driver "vz": runs
-vm:darwin/arm64, not vm:linux/arm64`. `warden-driver-vz describe` prints
-`"guests":["vm:darwin/arm64"]`, and no `external`, as the driver needs no other
-program installed; the image it prepares is still named `macos`.
+vm:darwin/arm64, not vm:linux/arm64`. `--guest` needs a `warden` later than
+v0.7.0-dev.9, which has `--guest-os` in its place: it takes the same `darwin`,
+and refuses another with `invalid --guest-os "linux" (driver "vz" takes darwin)`.
+`warden-driver-vz describe` prints `"guests":["vm:darwin/arm64"]`, and no
+`external`, as the driver needs no other program installed; the image it
+prepares is still named `macos`.
 
 ## Requirements
 
@@ -154,7 +157,9 @@ does not fail the build. To sign by hand:
 ## First-time VZ Setup
 
 After building from source on macOS Apple Silicon (with a driver
-[from a release](#from-a-release), only the second command, as `sudo warden`):
+[from a release](#from-a-release), only the second command, as
+`sudo "$(command -v warden)" image prepare --driver vz`: `sudo` may not search
+the directory `warden` is in):
 
 ```sh
 make build                                     # Builds warden-driver-vz, signs it, and builds warden beside it

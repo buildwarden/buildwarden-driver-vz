@@ -59,7 +59,9 @@ signed in (`gh auth login`) as someone who can write to this repository.
 
 `make release` ([`release.sh`](../tools/release/release.sh)) takes a new clone of
 the tag from GitHub, so that nothing uncommitted on the Mac can be in a release.
-There it builds the driver with the version of Go that `go.mod` names, signs it
+There it builds the driver with the version of Go that `go.mod` names, and with
+nothing of the shell's environment but `PATH`, `HOME`, `TMPDIR`,
+`CODESIGN_IDENTITY` and the proxies (`HTTPS_PROXY`, `NO_PROXY`), signs it
 with the virtualization entitlement, and stops unless the signature holds, the
 file itself says that it was built from the tag's commit with nothing changed,
 and the driver contract's static checks pass on it. It then makes the entry from

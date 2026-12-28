@@ -58,18 +58,31 @@ fi
 cmp -s "$0" "$src/tools/release/release.sh" ||
 	fail "this checkout's tools/release/release.sh is not that of $commit, which it is to release: check that commit out, clean, and run it again"
 
-# Nothing of the caller's Go environment decides what is built, and Go is the
-# version go.mod names, whose licence release.yml put in the draft; an
-# installed Go that is another downloads it.
-unset GOOS GOARCH GOFLAGS CGO_CFLAGS CGO_LDFLAGS
-export GOENV=off GOWORK=off
-GOTOOLCHAIN=go$(awk '$1 == "go" { print $2 }' "$src/go.mod")
-export GOTOOLCHAIN
+# clean runs a command that builds, signs or checks the driver, every one of
+# them, with the environment written here and nothing else of the caller's: a
+# setting of Go's, the C compiler's or the SDK's would change the file, and
+# make's own MAKEFLAGS, as make -i release exports it, would skip a check, with
+# nothing later to show either. Go is the version go.mod names, whose licence
+# release.yml put in the draft; an installed Go that is another downloads it.
+# The caller's PATH finds the tools, HOME the caches and the keychain, and the
+# proxies the downloads, which Go verifies. gh runs outside it, with whatever
+# its login needs.
+toolchain=go$(awk '$1 == "go" { print $2 }' "$src/go.mod")
+clean() {
+	env -i PATH="$PATH" HOME="$HOME" GOENV=off GOWORK=off GOTOOLCHAIN="$toolchain" \
+		${TMPDIR:+"TMPDIR=$TMPDIR"} \
+		${CODESIGN_IDENTITY:+"CODESIGN_IDENTITY=$CODESIGN_IDENTITY"} \
+		${HTTPS_PROXY:+"HTTPS_PROXY=$HTTPS_PROXY"} \
+		${https_proxy:+"https_proxy=$https_proxy"} \
+		${NO_PROXY:+"NO_PROXY=$NO_PROXY"} \
+		${no_proxy:+"no_proxy=$no_proxy"} \
+		"$@"
+}
 
 if [ "$tag" = -dry-run ]; then
 	version=0.0.0-dryrun
 else
-	version=$(cd "$src" && go tool driver-release check-tag "$tag")
+	version=$(cd "$src" && clean go tool driver-release check-tag "$tag")
 	# As "<draft> <id>", a line for each. GitHub lists a draft only to a login
 	# that can write.
 	release=$(TAG=$tag gh api --paginate "repos/$repo/releases" \
@@ -84,27 +97,27 @@ else
 fi
 
 # make sign only warns when codesign fails, so the signature is checked here.
-make -C "$src" build VERSION="$version"
-make -C "$src" test-assets
+clean make -C "$src" build VERSION="$version"
+clean make -C "$src" test-assets
 driver=$src/dist/warden-driver-vz
-codesign --verify --strict "$driver"
-codesign -d --entitlements - "$driver" 2>&1 | grep -q com.apple.security.virtualization ||
+clean codesign --verify --strict "$driver"
+clean codesign -d --entitlements - "$driver" 2>&1 | grep -q com.apple.security.virtualization ||
 	fail "the driver is not signed with the virtualization entitlement"
 # What Go recorded in the file itself: the commit it was built from, with
 # nothing changed.
-built=$(go version -m "$driver")
+built=$(clean go version -m "$driver")
 case $built in
 *"vcs.revision=$commit"*"vcs.modified=false"*) ;;
 *) fail "the driver does not say that it was built from $commit with nothing changed: $built" ;;
 esac
-make -C "$src" driver-conformance DRIVER=dist/warden-driver-vz \
+clean make -C "$src" driver-conformance DRIVER=dist/warden-driver-vz \
 	DRIVER_CONFORMANCE_FLAGS="--tier static"
 
 # That same file, by its name in a release, and its entry, from its own
 # describe.
 mkdir "$files"
 cp "$driver" "$files/$file"
-(cd "$src" && go tool driver-release entry -name vz -o "$files" \
+(cd "$src" && clean go tool driver-release entry -name vz -o "$files" \
 	-url "https://github.com/$repo/releases/download/v$version" "$files/$file")
 
 if [ "$tag" = -dry-run ]; then
