@@ -60,6 +60,10 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
+    # The build job's shell, for its pipefail; the tests run the steps in it.
+    defaults:
+      run:
+        shell: bash
     steps:
       # Every branch, for check-tag to find the tag's commit on its own.
       - if: github.event_name == 'push'
@@ -72,7 +76,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - id: version
+      - name: Check the tag
+        id: version
         env:
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.ref_name }}
@@ -117,7 +122,9 @@ jobs:
           go env -changed
       - run: make build VERSION="$VERSION"
       # The guest file inside, which a Mac also runs.
-      - run: make test-assets
+      - name: Check the guest file inside
+        run: |
+          make test-assets
       # make sign only warns when codesign fails, so the signature is checked
       # here. The rest is what the file says of itself: the oldest macOS it is
       # for (the Makefile's MACOS, and the notes below), and the commit it was
@@ -139,7 +146,9 @@ jobs:
           go version -m "$driver" | tee "$RUNNER_TEMP/built"
           says built "vcs\.revision=$SHA\$" "does not say that it was built from $SHA"
           says built 'vcs\.modified=false$' 'does not say that it was built with nothing changed'
-      - run: make driver-conformance DRIVER_CONFORMANCE_FLAGS="--tier static"
+      - name: Run the contract's static tier
+        run: |
+          make driver-conformance DRIVER_CONFORMANCE_FLAGS="--tier static"
       # That same file, by its name in a release, and its entry, from its own
       # describe; check then runs describe again and compares.
       - run: |

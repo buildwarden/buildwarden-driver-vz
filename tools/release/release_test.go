@@ -36,6 +36,7 @@ const (
 // stands are the programs the test binary stands in for.
 var stands = map[string]func(args []string, fault string) error{
 	"gh": fakeGH, "codesign": fakeCodesign, "xcrun": fakeXcrun, "go": fakeGo,
+	"make": fakeMake,
 }
 
 func TestMain(m *testing.M) {
@@ -70,8 +71,19 @@ func fakeXcrun(_ []string, fault string) error {
 	return nil
 }
 
-// fakeGo is go version -m <file>.
-func fakeGo(_ []string, fault string) error {
+// fakeGo is go version -m <file>, and go tool driver-release check-tag <tag>,
+// which prints the version of a tag that may be released.
+func fakeGo(args []string, fault string) error {
+	if args[0] == "tool" {
+		if !slices.Equal(args[1:], []string{"driver-release", "check-tag", tag}) {
+			return fmt.Errorf("go %q is not the tag's check", args)
+		}
+		if fault == "a tag of another branch" {
+			return fmt.Errorf("driver-release: the tag releases nothing")
+		}
+		fmt.Println(strings.TrimPrefix(tag, "v"))
+		return nil
+	}
 	revision, modified := commit, "false"
 	switch fault {
 	case "another commit":
@@ -80,6 +92,23 @@ func fakeGo(_ []string, fault string) error {
 		modified = "true"
 	}
 	fmt.Printf("\tbuild\tvcs.revision=%s\n\tbuild\tvcs.modified=%s\n", revision, modified)
+	return nil
+}
+
+// fakeMake is make for the two targets that check the file the build made.
+func fakeMake(args []string, fault string) error {
+	switch strings.Join(args, " ") {
+	case "test-assets":
+		if fault == "the embedded files are wrong" {
+			return fmt.Errorf("make: test-assets failed")
+		}
+	case "driver-conformance DRIVER_CONFORMANCE_FLAGS=--tier static":
+		if fault == "the static checks fail" {
+			return fmt.Errorf("make: driver-conformance failed")
+		}
+	default:
+		return fmt.Errorf("make %q is no check of a release", args)
+	}
 	return nil
 }
 
@@ -168,7 +197,8 @@ func save(state string, releases []release) error {
 }
 
 // step is the script of release.yml's step of that name: the lines under its
-// run, which are indented by ten. An expression of GitHub's in one would be
+// run, which are indented by ten. Between the two may be an id and an env, and
+// nothing that would let the step be skipped or fail unseen. An expression of GitHub's in one would be
 // text of a tag's or a pull request's that the shell runs, so none may be.
 func step(t *testing.T, name string) string {
 	t.Helper()
@@ -176,10 +206,12 @@ func step(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok := strings.Cut(string(data), "      - name: "+name+"\n        run: |\n")
-	if !ok {
+	head := regexp.MustCompile(`(?m)^      - name: ` + regexp.QuoteMeta(name) +
+		`\n(        id: .*\n)?(        env:\n(          .*\n)+)?        run: \|\n`).FindIndex(data)
+	if head == nil {
 		t.Fatalf("release.yml has no step %q with a script", name)
 	}
+	rest := string(data[head[1]:])
 	var script strings.Builder
 	for line := range strings.Lines(rest) {
 		text, ok := strings.CutPrefix(line, "          ")
@@ -356,6 +388,50 @@ func TestRefusesOtherFiles(t *testing.T) {
 	}
 }
 
+// A tag that check-tag refuses gives no version, and its failure stops the job
+// that every other one needs. Only a dry run, which publishes nothing, goes on
+// without asking it.
+func TestChecksTheTag(t *testing.T) {
+	const refusal = "a tag of another branch"
+	for _, c := range []struct{ event, fault, want string }{
+		{"push", "", "version=1.0.0-dev.1\n"},
+		{"push", refusal, ""},
+		{"pull_request", refusal, "version=0.0.0-dryrun\n"},
+	} {
+		s := newScene(t, tag)
+		output := filepath.Join(s.dir, "output")
+		if err := os.WriteFile(output, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s.env = append(s.env, "EVENT="+c.event, "GITHUB_OUTPUT="+output)
+		out, ok := s.run(c.fault, "Check the tag")
+		got, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok != (c.want != "") || string(got) != c.want {
+			t.Errorf("%s, %q: passed %v with %q, want %q: %s", c.event, c.fault, ok, got,
+				c.want, out)
+		}
+	}
+}
+
+// The build job stops at a file whose embedded guest file fails its test, or
+// which fails the contract's static tier, so that neither is released.
+func TestChecksTheFile(t *testing.T) {
+	for fault, want := range map[string]string{
+		"":                             "",
+		"the embedded files are wrong": "test-assets failed",
+		"the static checks fail":       "driver-conformance failed",
+	} {
+		out, ok := newScene(t, tag).run(fault, "Check the guest file inside",
+			"Run the contract's static tier")
+		if ok != (fault == "") || !strings.Contains(out, want) {
+			t.Errorf("%q: passed %v, want %q in: %s", fault, ok, want, out)
+		}
+	}
+}
+
 // The build job stops at a driver that is not signed, is for another macOS
 // than the documents say, or is not the commit's.
 func TestChecksTheDriver(t *testing.T) {
@@ -376,13 +452,13 @@ func TestChecksTheDriver(t *testing.T) {
 
 // Only the release's build runs on a GitHub Mac, by the owner's word
 // (docs/releasing.md); CI and the tests stay off them. A comment may name
-// macOS.
+// macOS. GitHub takes a label in any case.
 func TestOnlyTheReleaseUsesAMac(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(workflows, "*.y*ml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	mac := regexp.MustCompile(`(?m)^[^#\n]*\b(macos|xcode)-(\d|latest).*$`)
+	mac := regexp.MustCompile(`(?im)^[^#\n]*\b(macos|xcode)-(\d|latest).*$`)
 	var found []string
 	for _, path := range files {
 		data, err := os.ReadFile(path)
