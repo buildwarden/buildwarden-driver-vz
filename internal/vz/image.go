@@ -847,7 +847,7 @@ quit
 SCUTIL
 
 echo "$(date): launching warden-io initialize (gateway=$GW)"
-exec "$AGENT" initialize --gateway="$GW" --ip="$SELF"
+exec "$AGENT" initialize --gateway="$GW"
 `
 
 // linkStampName is the prepared image's link-channel stamp, in its directory.

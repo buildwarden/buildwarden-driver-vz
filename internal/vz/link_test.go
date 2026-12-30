@@ -22,7 +22,7 @@ func TestWardenBootScriptTakesLease(t *testing.T) {
 		`ipconfig getifaddr "$IFACE"`,
 		`ipconfig getoption "$IFACE" subnet_mask`,
 		`ipconfig getoption "$IFACE" router`,
-		`exec "$AGENT" initialize --gateway="$GW" --ip="$SELF"`,
+		`exec "$AGENT" initialize --gateway="$GW"` + "\n",
 		"set State:/Network/Service/warden/IPv4",
 		"set State:/Network/Service/warden/DNS",
 	} {
@@ -34,6 +34,12 @@ func TestWardenBootScriptTakesLease(t *testing.T) {
 		if strings.Contains(s, baked) {
 			t.Errorf("warden-boot bakes %q", baked)
 		}
+	}
+	// The address is the lease's, set before the agent starts. An agent that
+	// meets INIT-15 stops at --ip on macOS, and the one the driver carries now
+	// reads it and does nothing with it.
+	if strings.Contains(s, "--ip") {
+		t.Error("warden-boot passes --ip")
 	}
 }
 

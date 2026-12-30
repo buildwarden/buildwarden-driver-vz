@@ -162,11 +162,17 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
     - Where case 3 waits for `sudo`, the embedded `warden-io` in a guest: clone
       the active image's directory (`cp -cR`) outside the cache, attach the
       clone's `disk.img` (`hdiutil attach -nobrowse`), copy
-      `warden-io-darwin` over `usr/local/bin/warden-io` of its `Data` volume,
+      `warden-io-darwin` over `usr/local/bin/warden-io` of its `Data` volume and
+      this tree's boot script over `usr/local/bin/warden-boot` there (below),
       detach it, and build with `--image <the clone>/disk.img`: it passes and
       prints that file's digest. It stands in for no part of case 3, which
       alone shows the driver's own install. If macOS refuses the attach or the
-      copy, record that and go on. Remove the clone.
+      copy, record that and go on. Remove the clone. The boot script goes with
+      the agent because an image prepared before it stopped passing `--ip` has
+      one that a newer agent refuses. It is `wardenBootScript` in
+      `internal/vz/image.go`, written over the file so that its mode stays:
+      ``sed -n '/^const wardenBootScript = `/,/^`$/p' internal/vz/image.go | sed
+      -e '1s/^[^`]*`//' -e '$d' > <the Data volume>/usr/local/bin/warden-boot``.
 14. A release's file, without `sudo`, when the pull request has the label
     `release`: the artifact `release` of the dry run at the pushed head,
     downloaded as [`docs/releasing.md`](docs/releasing.md), "A dry run", says,
