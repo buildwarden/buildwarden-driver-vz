@@ -207,6 +207,27 @@ func newFakeMac(t *testing.T, workDir string) *fakeMac {
 	return m
 }
 
+// useFakeMac is newFakeMac for a whole build, which names its own work directory:
+// the Mac learns the clone and where it is mounted from the attach. It tells log of
+// each attach, and of the detach that ends one.
+func useFakeMac(t *testing.T, log func(string)) *fakeMac {
+	t.Helper()
+	m := newFakeMac(t, "")
+	macTool = func(name string, args ...string) (string, error) {
+		if args[0] == "attach" {
+			m.mnt, m.image = args[len(args)-2], args[len(args)-1]
+			log("attach")
+		}
+		was := m.attached
+		out, err := m.run(name, args...)
+		if was && !m.attached {
+			log("detach")
+		}
+		return out, err
+	}
+	return m
+}
+
 // The clone, and no other disk, is attached, gets the file and is detached before
 // the guest can boot from it. The guest can read the file whatever the umask of
 // the user who builds.

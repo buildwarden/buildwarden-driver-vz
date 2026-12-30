@@ -419,7 +419,9 @@ build, which the guest has to trust. A macOS guest trusts it in two places:
   boots: it attaches the build's clone of the disk, writes the file in which macOS
   keeps an administrator's trust settings,
   `/private/var/protected/trustd/private/Admin.plist`, with the one certificate, and
-  detaches the clone again. It takes about 3 seconds and no `sudo`. The prepared
+  detaches the clone again. It takes about 3 seconds and no `sudo`. The certificate
+  is the one that `warden` writes to `ca.cert.pem` in the output directory before the
+  guest starts; one that an earlier build left there is never used. The prepared
   image is not written. macOS 27.2.1 lets nothing inside a guest that has no user
   change that list, root or not, so it cannot be done there;
 - **`/etc/ssl/cert.pem`** and the System keychain, by `warden-io` when the guest
@@ -444,6 +446,12 @@ What follows from it:
 
   Build from an image of the macOS before it, which `image prepare` kept
   ([Disk use](#first-time-setup)), and report it.
+
+  Two more are not macOS's doing. `making the relay's certificate trusted in the macOS
+  guest: ...ca.cert.pem...` means that this build's certificate was not in the output
+  directory: build into another one (`--output`). `a disk image in ... is still
+  attached` means that the Mac would not let go of the clone: detach it as below, then
+  remove the work directory the error names.
 - **`environment.json` does not cover the file.** It records the prepared disk by
   its digest and the build's script, and the relay signs it at the claim, before the
   certificate is known. What the driver adds to the disk after that is this one

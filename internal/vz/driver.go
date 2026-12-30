@@ -104,9 +104,10 @@ func (d *Driver) checkHost() error {
 
 // Run is the vz driver's run of one build (specs/driver-contract/v1.md, The
 // build): it gets the relay release, boots its Linux VM with the claim token
-// and reports it through host, with guest darwin, boots the macOS build VM
-// with the relay VM as its only network path once warden has claimed it, and
-// stops both when host.Wait returns. Its work directory is named from the
+// and reports it through host, with guest darwin. Once warden has claimed it, Run
+// makes its certificate trusted in the build's clone of the disk, boots the macOS
+// build VM from the clone with the relay VM as its only network path, and stops
+// both when host.Wait returns. Its work directory is named from the
 // build ID; the relay VM's console is relay.log in the diagnostics directory.
 // Under --keep-vms it leaves the work directory, with the disk clones, and
 // returns it as kept. It saves the state file, which reap works from, after
@@ -129,7 +130,7 @@ func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *drive
 	if err != nil {
 		return nil, err
 	}
-	defer driver.RemoveWorkDir(req, workDir)
+	defer removeWorkDir(req, workDir)
 	if req.KeepVMs {
 		kept = []string{workDir}
 	}
@@ -163,6 +164,7 @@ func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *drive
 	}
 	defer func() { _ = vnet.Close() }()
 
+	cert := certificateIn(start.DiagnosticsDir)
 	relayStep := func() (func(), error) {
 		relay, err := d.startRelay(ctx, host, req, relayBoot{
 			kernel: rel.Files[relaysource.RelayKernel].Path,
@@ -173,6 +175,13 @@ func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *drive
 			return nil, err
 		}
 		return relay.stop, nil
+	}
+	trustStep := func() error {
+		certificate, err := cert.read()
+		if err != nil {
+			return err
+		}
+		return trustRelay(buildDisk, workDir, certificate)
 	}
 	// Boot Build VM: macOS with single network interface (socketpair to the
 	// relay VM). No shared directory — all communication goes through the
@@ -187,7 +196,19 @@ func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *drive
 		}
 		return func() { _ = buildVM.Stop() }, nil
 	}
-	return kept, runVMs(ctx, host, relayStep, buildStep)
+	return kept, runVMs(ctx, host, relayStep, trustStep, buildStep)
+}
+
+// removeWorkDir removes the build's work directory, unless the build is kept or the
+// clone in it is still attached to the Mac: nothing is deleted through its volumes,
+// and the error of trustRelay has said what is attached.
+func removeWorkDir(req *driver.BuildRequest, workDir string) {
+	if _, err := os.Lstat(filepath.Join(workDir, mountDir)); err == nil && !req.KeepVMs {
+		status("leaving the work directory " + workDir + ", whose disk is still " +
+			"attached: detach the disk, then remove it")
+		return
+	}
+	driver.RemoveWorkDir(req, workDir)
 }
 
 // status prints one of the driver's progress lines.
@@ -234,16 +255,28 @@ func tmpRoot(tempDir string) (string, error) {
 }
 
 // runVMs runs the relay step (its VM, its claim) and only once it has
-// returned, with the relay serving the build link's DHCP lease, the build VM
-// step, then reports the environment started and waits for warden's stop. Each
-// step returns its stop.
-func runVMs(ctx context.Context, host driver.Host,
-	relayStep, buildStep func() (func(), error)) error {
+// returned, with the relay serving the build link's DHCP lease, the trust step (its
+// certificate, in the build's clone of the disk) and then the build VM step, then
+// reports the environment started and waits for warden's stop. The two VMs' steps
+// each return their stop. warden's stop ends ctx, as the end of the driver's input:
+// one that came by the end of a step starts no further one, and is no failure
+// (DRV-50). The trust step itself is not cut short, so that it always detaches.
+func runVMs(ctx context.Context, host driver.Host, relayStep func() (func(), error),
+	trustStep func() error, buildStep func() (func(), error)) error {
 	stopRelay, err := relayStep()
 	if err != nil {
 		return err
 	}
 	defer stopRelay()
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err := trustStep(); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	stopBuild, err := buildStep()
 	if err != nil {
 		return err

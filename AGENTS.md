@@ -94,7 +94,11 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
    Virtualization.framework VM process of the build and no `warden-vz-<id>-*`
    is left (`ps -A -ww -o pid,ppid,lstart,args`), and no disk image of the
    build is attached (`hdiutil info`).
-5. The suite: `make driver-conformance`, both tiers, the flags used recorded.
+5. The suite, both tiers, the flags used recorded. The driver needs the relay's
+   certificate in the output directory (DRV-92 of the driver contract), which the
+   suite of the kit pin does not write yet. Until the pin has DRV-92, run it from a
+   checkout of buildwarden that has: `make driver-conformance DRIVER=<this
+   worktree>/dist/warden-driver-vz`, there. After that, `make driver-conformance` here.
 6. Comparison: `doctor`, `image list`, `image verify` and case 2's output
    against buildwarden's `make build` at the pin on the same Mac (its warden
    and its copy of the driver): they differ only in paths, build IDs,
@@ -215,6 +219,9 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
       is there. After `warden` ended, and after `warden clean --driver vz` where it
       was killed too, `hdiutil info` lists no image of the build's, and no
       `warden-vz-*` directory and no process of case 4 is left.
+    - Two builds one after the other, with `--no-compress` and the same `--output`,
+      both pass with the first script: the second finds the first's certificate there
+      and does not take it.
     - Two builds started together both pass: their clones have the same volume
       IDs, and may be attached at once.
     - The prepared image's digest is the one from the start.

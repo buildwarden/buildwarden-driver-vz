@@ -1,6 +1,7 @@
 package vz
 
 import (
+	"bytes"
 	"crypto/sha1" // the key macOS names a certificate by, not a signature
 	"crypto/x509"
 	"encoding/asn1"
@@ -49,6 +50,47 @@ var macTool = func(name string, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// trustError is what a user sees of a certificate that was not made trusted.
+func trustError(fix string, err error) error {
+	return driver.Fixable(fix, "making the relay's certificate trusted in the macOS "+
+		"guest: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
+}
+
+// relayCertificate is the relay's certificate in the build's output directory, where
+// warden writes it before it says that the relay is claimed (DRV-92).
+type relayCertificate struct {
+	file string
+	// earlier is what the file held before the relay was reported: an earlier
+	// build's certificate, in an output directory that is used again.
+	earlier []byte
+}
+
+// certificateIn is the certificate to come in the output directory dir. It is called
+// before the relay is reported to warden.
+func certificateIn(dir string) relayCertificate {
+	c := relayCertificate{file: filepath.Join(dir, "ca.cert.pem")}
+	// Whatever is wrong with the file is read's to say, if warden leaves it so.
+	c.earlier, _ = os.ReadFile(c.file)
+	return c
+}
+
+// read is the certificate of this build's relay, once warden has claimed it. Every
+// relay makes its own, so a file that is still what it was is an earlier build's:
+// the guest would trust a certificate that no server shows it.
+func (c relayCertificate) read() ([]byte, error) {
+	got, err := os.ReadFile(c.file)
+	if err == nil && len(c.earlier) > 0 && bytes.Equal(got, c.earlier) {
+		err = fmt.Errorf("%s is still an earlier build's", c.file)
+	}
+	if err != nil {
+		return nil, trustError("build into another output directory (--output). If "+
+			"that fails the same way, the fault is in what started this driver: "+
+			"the driver contract (DRV-92) has it write the relay's certificate "+
+			"there before it says that the relay is claimed, as warden does", err)
+	}
+	return got, nil
+}
+
 // trustRelay makes the relay's certificate, in PEM form, a trusted root of the
 // guest that boots from disk, the build's clone in workDir. On any failure it
 // leaves the clone detached, or says how to detach it; the caller boots nothing.
@@ -71,12 +113,10 @@ func trustRelay(disk, workDir string, certificate []byte) error {
 		return os.Remove(mnt)
 	}()
 	if err != nil {
-		return driver.Fixable("run the build again. If it fails the same way with an "+
+		return trustError("run the build again. If it fails the same way with an "+
 			"image of a newer macOS, that macOS may keep its trust settings "+
 			"elsewhere: build from the image before it (warden image list), and "+
-			"report it",
-			"making the relay's certificate trusted in the macOS guest: %s",
-			strings.ReplaceAll(err.Error(), "\n", "; "))
+			"report it", err)
 	}
 	return nil
 }

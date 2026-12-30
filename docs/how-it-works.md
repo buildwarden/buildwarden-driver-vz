@@ -57,6 +57,9 @@ vz run (warden-driver-vz, one process per build):
     report the relay to warden, which claims it; a relay VM that stops then or
         later, but by the stop below -> report it exited, with the same, and
         warden cancels the claim or fails the build
+    the certificate := <output>/ca.cert.pem, which warden writes before it says
+        claimed (DRV-92); none, or still the one that was there before the relay
+        was reported, an earlier build's -> no guest boots, the build ends with it
     the relay's certificate a trusted root of the guest, in the build's clone of
         the disk alone; the prepared image is never written:
         attach the clone, its volumes under <work directory>/mnt
@@ -65,7 +68,10 @@ vz run (warden-driver-vz, one process per build):
             one that the image has (and say so)
         detach it, asking again for 5 s while the Mac still reads it
         any of it fails -> detach by force, no guest boots, the build ends
-            with what failed
+            with what failed; a disk that stays attached is left, with the
+            work directory it is in
+    warden's stop since the claim -> the relay VM stops, no guest boots; the
+        steps above end first, so that the clone is detached
     the build VM: the build's clones of the disk and the NVRAM, the
         image's platform files (read only), the pair's other end; no shared
         directory, NAT or other device but the virtual Mac platform's own

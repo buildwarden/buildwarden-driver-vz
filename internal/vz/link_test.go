@@ -161,9 +161,10 @@ func (h orderHost) Started() error {
 func (h orderHost) Wait(context.Context) string { return driver.StopCompleted }
 
 // TestRunVMsOrder pins BOOT-01's ordering on vz: the build VM boots only after
-// the relay step (network, relay, claim) has returned, never after it failed;
-// the environment is reported started once it booted, and both stop once
-// warden's stop has come.
+// the relay step (network, relay, claim) and then the trust step (the relay's
+// certificate) have returned, never after either failed or once warden's stop has
+// come; the environment is reported started once it booted, and both VMs stop once
+// warden's stop has come. A stop is no failure of the build's (DRV-50).
 func TestRunVMsOrder(t *testing.T) {
 	ctx := context.Background()
 	var log []string
@@ -174,14 +175,40 @@ func TestRunVMsOrder(t *testing.T) {
 			return func() { log = append(log, "stop "+name) }, nil
 		}
 	}
-	_ = runVMs(ctx, host, step("relay"), step("build"))
+	trust := func(err error) func() error {
+		return func() error { log = append(log, "trust"); return err }
+	}
+	_ = runVMs(ctx, host, step("relay"), trust(nil), step("build"))
 	if got := strings.Join(log, ","); got !=
-		"relay,build,environment-started,stop build,stop relay" {
+		"relay,trust,build,environment-started,stop build,stop relay" {
 		t.Fatalf("order = %s", got)
 	}
 	log = nil
 	failed := func() (func(), error) { return nil, errors.New("claim refused") }
-	if err := runVMs(ctx, host, failed, step("build")); err == nil || len(log) != 0 {
+	if err := runVMs(ctx, host, failed, trust(nil), step("build")); err == nil ||
+		len(log) != 0 {
 		t.Fatalf("after a failed claim: %v %v", err, log)
+	}
+	refused := errors.New("no trust")
+	if err := runVMs(ctx, host, step("relay"), trust(refused), step("build")); !errors.Is(err,
+		refused) || strings.Join(log, ",") != "relay,trust,stop relay" {
+		t.Fatalf("after a failed trust step: %v %v", err, log)
+	}
+	for during, want := range map[string]string{
+		"relay": "relay,stop relay", "trust": "relay,trust,stop relay"} {
+		log = nil
+		ctx, stop := context.WithCancel(ctx)
+		relay := func() (func(), error) {
+			if during == "relay" {
+				stop()
+			}
+			return step("relay")()
+		}
+		err := runVMs(ctx, host, relay, func() error { stop(); return trust(nil)() },
+			step("build"))
+		if got := strings.Join(log, ","); err != nil || got != want {
+			t.Errorf("stopped during the %s step: %v, %s; want %s", during, err, got, want)
+		}
+		stop()
 	}
 }

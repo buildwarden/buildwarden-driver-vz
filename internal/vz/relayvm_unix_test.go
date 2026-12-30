@@ -5,6 +5,7 @@ package vz
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"errors"
 	"fmt"
 	"io"
@@ -585,16 +586,19 @@ func TestRelayStopIsBounded(t *testing.T) {
 }
 
 // buildHost is a warden that claims the relay, takes the start and stops the
-// build at once, and logs each.
+// build at once, and logs each. claimed is what it does before it says claimed: a
+// warden writes the relay's certificate then (DRV-92).
 type buildHost struct {
 	driver.Host
 	log     func(string)
+	claimed func()
 	started driver.RelayStarted
 }
 
 func (h *buildHost) ClaimRelay(_ context.Context, r driver.RelayStarted) error {
 	h.log("claim")
 	h.started = r
+	h.claimed()
 	return nil
 }
 func (h *buildHost) Started() error                   { h.log("started"); return nil }
@@ -639,9 +643,10 @@ func buildFixture(t *testing.T, body string) (*Driver, *driver.BuildRequest, *dr
 
 // One build from end to end, with fake VMs: the relay VM boots the release's
 // files, from the build's own directory, on its end of the pair, is found by
-// its console and reached; only once warden has claimed it does the build VM
-// boot, on the other end; both stop when warden says so, the build VM first;
-// and nothing is left but relay.log, without the token.
+// its console and reached; only once warden has claimed it is its certificate made
+// trusted in the clone, and not the one an earlier build left in the output directory;
+// only then does the build VM boot from the clone, on the other end; both stop when warden says so, the build VM first;
+// and nothing is left but relay.log, without the token, and the certificate.
 func TestRunOneBuild(t *testing.T) {
 	d, req, start, log := buildFixture(t,
 		"[driver]\nrelay_cpus = 3\nrelay_memory_mb = 700\n")
@@ -665,15 +670,29 @@ func TestRunOneBuild(t *testing.T) {
 		return newFakeVM(func(stop <-chan struct{}) error { <-stop; return nil },
 			func() { add("stop build") }), nil
 	})
-	h := &buildHost{log: add}
+	mac := useFakeMac(t, add)
+	file := filepath.Join(start.DiagnosticsDir, "ca.cert.pem")
+	earlier, _ := relayCA(t)
+	put(t, file, earlier)
+	certificate, cert := relayCA(t)
+	h := &buildHost{log: add, claimed: func() { put(t, file, certificate) }}
 	kept, err := d.Run(context.Background(), req, start, h)
 	if err != nil || len(kept) != 0 {
 		t.Fatalf("Run = %v, %v", kept, err)
 	}
-	want := "get, reach 192.168.64.7:8301, claim, boot build, started, wait, stop build, " +
-		"stop relay"
+	want := "get, reach 192.168.64.7:8301, claim, attach, detach, boot build, started, " +
+		"wait, stop build, stop relay"
 	if got := strings.Join(*log, ", "); got != want {
 		t.Errorf("the build did\n%s\nwant\n%s", got, want)
+	}
+	if got := contents(t, filepath.Join(mac.volume, trustFile)); mac.image !=
+		buildCfg.DiskImagePath ||
+		!strings.Contains(got, fmt.Sprintf("<key>%X</key>", sha1.Sum(cert.Raw))) {
+		t.Errorf("%s was attached, the build's disk is %s; the trust file is\n%s", mac.image,
+			buildCfg.DiskImagePath, got)
+	}
+	if got := contents(t, file); got != string(certificate) {
+		t.Errorf("the driver changed the certificate: %q", got)
 	}
 	workDir := filepath.Dir(buildCfg.DiskImagePath)
 	if filepath.Dir(workDir) != req.TempDir ||
@@ -695,6 +714,117 @@ func TestRunOneBuild(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(req.TempDir); len(left) != 0 {
 		t.Errorf("the build left %v", left)
+	}
+}
+
+func put(t *testing.T, file string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A build whose certificate cannot be made trusted ends with an error that says why,
+// and one that warden stops meanwhile with none. In each the guest does not boot, the
+// relay VM stops, and nothing is left on the Mac but what cannot be detached.
+func TestRunBootsNoGuestWithoutTheTrust(t *testing.T) {
+	earlier, _ := relayCA(t)
+	certificate, _ := relayCA(t)
+	for _, tc := range []struct {
+		name  string
+		found []byte // in the output directory before the build
+		// claimed is what warden does with the file before it says claimed.
+		claimed func(t *testing.T, file string)
+		mac     func(m *fakeMac)
+		stop    bool // warden's stop comes while the clone is attached
+		keep    bool
+		want    string // "" is no error
+		then    string // what follows the claim
+	}{
+		{name: "none", claimed: func(*testing.T, string) {},
+			want: "ca.cert.pem: no such file or directory"},
+		{name: "none, in a build that is kept", keep: true,
+			claimed: func(*testing.T, string) {},
+			want:    "ca.cert.pem: no such file or directory"},
+		{name: "an earlier build's", found: earlier, claimed: func(*testing.T, string) {},
+			want: "ca.cert.pem is still an earlier build's"},
+		// A directory, since root can read any file.
+		{name: "one that cannot be read", want: "ca.cert.pem: is a directory",
+			claimed: func(t *testing.T, file string) {
+				if err := os.Mkdir(file, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "no certificate in it", want: "not in PEM form",
+			claimed: func(t *testing.T, file string) { put(t, file, nil) }},
+		{name: "the clone cannot be attached", want: "no mountable file systems",
+			then: "attach, ", mac: func(m *fakeMac) {
+				m.attachErr = errors.New("no mountable file systems")
+			}},
+		{name: "the clone stays attached", want: "still attached", then: "attach, ",
+			mac: func(m *fakeMac) { m.busy = -1 }},
+		{name: "stopped while the clone is attached", stop: true, then: "attach, detach, "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, req, start, log := buildFixture(t, "")
+			req.KeepVMs = tc.keep
+			add := func(s string) { *log = append(*log, s) }
+			useDial(t, accepts)
+			useRelayVM(t, says(startLineText+"\n"), func() { add("stop relay") })
+			replace(t, &bootMacOSVM, func(macOSVMConfig) (machine, error) {
+				t.Error("the guest booted")
+				return nil, errors.New("booted")
+			})
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			m := useFakeMac(t, func(s string) {
+				add(s)
+				if tc.stop {
+					stop()
+				}
+			})
+			if tc.mac != nil {
+				tc.mac(m)
+			}
+			file := filepath.Join(start.DiagnosticsDir, "ca.cert.pem")
+			if tc.found != nil {
+				put(t, file, tc.found)
+			}
+			h := &buildHost{log: add, claimed: func() {
+				if tc.claimed == nil {
+					put(t, file, certificate)
+				} else {
+					tc.claimed(t, file)
+				}
+			}}
+			kept, err := d.Run(ctx, req, start, h)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("Run: %v", err)
+				}
+			} else {
+				wantFixable(t, err, tc.want)
+				wantFixable(t, err, "making the relay's certificate trusted")
+			}
+			if got, want := strings.Join(*log, ", "),
+				"get, claim, "+tc.then+"stop relay"; got != want {
+				t.Errorf("the build did %s, want %s", got, want)
+			}
+			left, _ := os.ReadDir(req.TempDir)
+			switch {
+			case m.attached:
+				// Nothing was deleted through the volume that is still mounted.
+				if _, err := os.Stat(filepath.Join(m.mnt, "Data", trustFile)); err != nil {
+					t.Errorf("the volume of the disk that stayed attached: %v", err)
+				}
+			case tc.keep:
+				if len(kept) != 1 || len(left) != 1 {
+					t.Errorf("kept %v, left %v", kept, left)
+				}
+			case len(left) != 0:
+				t.Errorf("the build left %v", left)
+			}
+		})
 	}
 }
 
