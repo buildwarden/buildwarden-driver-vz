@@ -78,7 +78,8 @@ func reap(_ context.Context, req *drivercmd.ReapRequest) (int, error) {
 // run process, when the process the state file names still has the recorded
 // start time and executable, and with it both VMs, which live in that
 // process's Virtualization.framework session; and the work directories under
-// the recorded root, with the disk clones. It returns how many processes it
+// the recorded root, with the disk clones, each detached first if the driver was
+// killed while it had one attached (trustRelay). It returns how many processes it
 // killed and directories it removed. Whatever it could not look at, kill or
 // remove is a fixable error: it never reports success for something it could
 // not look at. With no state file the build created nothing, and nothing is
@@ -107,6 +108,15 @@ func reapBuild(ps *processes, w io.Writer, id, stateFile string) (int, error) {
 		return removed, cannotLook("the temporary directory %s: %v", st.TmpRoot, err)
 	}
 	for _, dir := range dirs {
+		// A driver killed while it wrote the trust file leaves the clone attached.
+		if _, err := os.Lstat(filepath.Join(dir, mountDir)); err == nil {
+			fmt.Fprintf(w, "Detaching the disk images in %s\n", dir)
+			if err := detachLeft(dir); err != nil {
+				return removed, driver.Fixable("detach it as the user who ran "+
+					"the build, or with sudo, then run warden clean again",
+					"detaching the build's disk: %v", err)
+			}
+		}
 		fmt.Fprintf(w, "Removing %s\n", dir)
 		if err := os.RemoveAll(dir); err != nil {
 			return removed, driver.Fixable("remove it, as the user who owns it or "+
