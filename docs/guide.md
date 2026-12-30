@@ -409,6 +409,58 @@ ends with:
 Any other reason is given as it is: `cannot connect to the relay VM's claim
 endpoint <address>:8301: <error>; its console is in <output>/relay.log`.
 
+## The relay's certificate in the macOS guest
+
+The relay reads a build's HTTPS with a certificate authority made for that one
+build, which the guest has to trust. A macOS guest trusts it in two places:
+
+- **macOS's own list**, which Go programs (`go get`), Swift, `nscurl` and
+  everything on Apple's networking ask. The driver writes it, before the guest
+  boots: it attaches the build's clone of the disk, writes the file in which macOS
+  keeps an administrator's trust settings,
+  `/private/var/protected/trustd/private/Admin.plist`, with the one certificate, and
+  detaches the clone again. It takes about 3 seconds and no `sudo`. The prepared
+  image is not written. macOS 27.2.1 lets nothing inside a guest that has no user
+  change that list, root or not, so it cannot be done there;
+- **`/etc/ssl/cert.pem`** and the System keychain, by `warden-io` when the guest
+  starts, for `curl` and the programs that BuildWarden's
+  [baseline](https://buildwarden.github.io/buildwarden/concepts/baseline.html)
+  points at that file.
+
+What follows from it:
+
+- **The file is Apple's and undocumented**, and an update of macOS may break this.
+  There is no supported way that BuildWarden knows of, and it is looking for one
+  (`macos-supported-root-trust`). What you would see after moving to a newer macOS
+  is one of these:
+  - `ERROR: making the relay's certificate trusted in the macOS guest: writing
+    /private/var/protected/trustd/private/Admin.plist on the build's disk: ...`:
+    the file's directory is gone, and no guest was started;
+  - `warden-io: setup: CA install: macOS does not trust the relay's certificate,
+    ...` in the build's output, and exit code 1: macOS ignores the file;
+  - with an image whose `warden-io` is older than that check, no error of
+    BuildWarden's: the build goes on, and a program that asks macOS refuses every
+    HTTPS server.
+
+  Build from an image of the macOS before it, which `image prepare` kept
+  ([Disk use](#first-time-setup)), and report it.
+- **`environment.json` does not cover the file.** It records the prepared disk by
+  its digest and the build's script, and the relay signs it at the claim, before the
+  certificate is known. What the driver adds to the disk after that is this one
+  file, and the certificate it names is the build's `ca.cert.pem`.
+- **Apple's own requests are in the ledger.** With the certificate trusted,
+  macOS's background services reach Apple through the relay as well, for updates
+  and the like. Those channels stand beside your build's, and some may still be
+  open when the build ends, which `warden inspect` reports as unclosed.
+- **Some of Apple's own hosts still refuse**, `www.apple.com` by `nscurl` for one:
+  for these Apple's networking accepts Apple's certificates only.
+- An image with trust settings of its own loses them in the build, and the driver
+  says so. The relay ends every HTTPS connection, so no other root serves one.
+
+A disk left attached after a crash is detached by `warden clean --driver vz`. By
+hand: `hdiutil info` lists it, with a path in `warden-vz-<build ID>-*`, and
+`hdiutil detach -force /dev/disk<n>` detaches it.
+
 ## The build link
 
 From the build VM only the build's own relay answers, and nothing another
@@ -450,7 +502,10 @@ it makes, and removes at the build's teardown:
   socket, balloon, graphics or input device;
 - copy-on-write clones of the base disk and its NVRAM (auxiliary storage),
   in the build's work directory. The VM reads the image's hardware model
-  and machine identifier, which no build writes.
+  and machine identifier, which no build writes. Before the VM starts, the
+  driver has the disk's clone attached to the Mac for a moment, to write
+  [the certificate's trust](#the-relays-certificate-in-the-macos-guest) into it;
+  no build has run on it yet, and the VM starts only once it is detached.
 
 No setting changes any of this: not `--image`, an IPSW URL, `[vm]
 build_link` (`--build-link`), `[vm] dns`, `--cpus`, `--memory`, `--keep-vms`

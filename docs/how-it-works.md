@@ -57,6 +57,15 @@ vz run (warden-driver-vz, one process per build):
     report the relay to warden, which claims it; a relay VM that stops then or
         later, but by the stop below -> report it exited, with the same, and
         warden cancels the claim or fails the build
+    the relay's certificate a trusted root of the guest, in the build's clone of
+        the disk alone; the prepared image is never written:
+        attach the clone, its volumes under <work directory>/mnt
+        write macOS's trust file for this one certificate into the Data volume,
+            private/var/protected/trustd/private/Admin.plist, in place of
+            one that the image has (and say so)
+        detach it, asking again for 5 s while the Mac still reads it
+        any of it fails -> detach by force, no guest boots, the build ends
+            with what failed
     the build VM: the build's clones of the disk and the NVRAM, the
         image's platform files (read only), the pair's other end; no shared
         directory, NAT or other device but the virtual Mac platform's own
@@ -80,7 +89,9 @@ vz reap <id> (warden clean, and warden after it kills a driver):
         SIGKILL, wait up to 10 s; the ID reused by another process -> left
         both VMs run in that process's Virtualization.framework session,
         and end with it
-    the work directories warden-vz-<id>-* under the recorded root -> removed
+    the work directories warden-vz-<id>-* under the recorded root -> removed;
+        first, in one with a mnt directory, wait for a hdiutil that still
+        attaches the clone, and detach the clone by force
     -> removed: one for each; what cannot be looked up, killed or removed
        is an error naming it, and the build's record is kept
 ```

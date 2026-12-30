@@ -29,6 +29,7 @@ Before pushing, run `make lint` and `make test`, and `make lint` with
 | The binary's `main` | [`cmd/warden-driver-vz/`](cmd/warden-driver-vz/) |
 | The driver: its commands for the kit, run, reap, doctor, images, the cgo bindings | [`internal/vz/`](internal/vz/); `command.go` maps the contract's commands |
 | The relay it runs: the pinned release, its keys, its VM's size, its VM and console | `internal/vz/relay.go`, `relayvm.go`, `console.go`; the release is [`buildwarden/buildwarden-relay`](https://github.com/buildwarden/buildwarden-relay)'s |
+| The relay's certificate made trusted in the build's clone of the disk | `internal/vz/trust.go`; the file it writes is Apple's and undocumented, and `testdata/Admin.plist` is one that worked |
 | The build link's native proof, `make build-link` | [`tools/build-link/`](tools/build-link/) |
 | The relay VM's size as its kernel has it, `make relay-vm-size`, and a VM that resets itself, `make relay-vm-reset` | [`tools/relay-vm-size/`](tools/relay-vm-size/) |
 | The guest file the driver embeds, `warden-io` for the macOS image | [`internal/vz/guestfiles/`](internal/vz/guestfiles/), written there untracked by `make assets`, which `make build` runs; nothing else finds a guest file, and a test in `cmd/warden-driver-vz` checks that no file names a lookup of the kit's |
@@ -91,7 +92,8 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
    clean --driver vz` kills the `run` process and removes the work directory,
    and a second clean removes 0. After each, no `warden-driver-vz run`, no
    Virtualization.framework VM process of the build and no `warden-vz-<id>-*`
-   is left (`ps -A -ww -o pid,ppid,lstart,args`).
+   is left (`ps -A -ww -o pid,ppid,lstart,args`), and no disk image of the
+   build is attached (`hdiutil info`).
 5. The suite: `make driver-conformance`, both tiers, the flags used recorded.
 6. Comparison: `doctor`, `image list`, `image verify` and case 2's output
    against buildwarden's `make build` at the pin on the same Mac (its warden
@@ -189,6 +191,33 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
     - Copied alone into an empty directory as `warden-driver-vz`, with case
       13's `PATH`: `doctor` ends with `ok`, and a build passes, with `warden
       inspect`, its `driver.json` naming that copy and its digest.
+
+15. The relay's certificate trusted by macOS (the guide's "The relay's
+    certificate in the macOS guest"), without `sudo` and unattended. Take the
+    prepared image's digest first, `shasum -a 256` of its `disk.img`:
+    - In a build from the active image, and in one from a clone of it that has a
+      `warden-io` with the trust check put in as case 13 does, a script that first
+      unsets every variable that names a certificate file reaches an HTTPS server
+      through macOS's own trust: `nscurl https://example.com/` prints the page, and
+      `go get rsc.io/quote@v1.5.2` (Go's archive fetched by `curl` from go.dev)
+      succeeds. In the second build `security verify-cert -c <the certificate>`
+      passes, and the System keychain has the certificate
+      (`security find-certificate -a -Z`).
+    - Trust made to fail stops the build and names it, with no script run: (a) a
+      clone of the image whose directory `private/var/protected/trustd/private` on
+      the Data volume was renamed: the driver's error, and no guest started; (b)
+      `warden-io` with the check, started without the trust, as by the driver before
+      this one (`47b7377`): `macOS does not trust the relay's certificate` in the
+      build's output, exit 1.
+    - Interrupted: with a loop that looks for `<work directory>/mnt` every 20 ms,
+      `kill -INT` `warden` in one build, `kill -9` the driver in a second, and
+      `kill -9` the driver's process group in a third, each as soon as the directory
+      is there. After `warden` ended, and after `warden clean --driver vz` where it
+      was killed too, `hdiutil info` lists no image of the build's, and no
+      `warden-vz-*` directory and no process of case 4 is left.
+    - Two builds started together both pass: their clones have the same volume
+      IDs, and may be attached at once.
+    - The prepared image's digest is the one from the start.
 
 ## Working here
 
