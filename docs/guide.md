@@ -28,17 +28,14 @@ prepares is still named `macos`.
 
 - macOS 13 or later on Apple Silicon (arm64). Virtualization.framework is
   built into macOS
-- The vz driver, the program `warden-driver-vz`, beside `warden` or on
-  `PATH`: [from a release](#from-a-release) of this repository, or built here
-  with `make build`, with cgo (which needs the Xcode Command Line Tools,
+- The vz driver, the program `warden-driver-vz`: [installed by
+  `warden`](#installing-the-driver), [from a release](#from-a-release) by hand, or
+  built here with `make build`, with cgo (which needs the Xcode Command Line Tools,
   `xcode-select --install`) on an Apple Silicon Mac, and nowhere else
-  ([Building from source](#building-from-source)). A release of `warden`
-  itself has no vz driver, and neither has a build of `warden` on Linux,
-  Windows or an Intel Mac: `--driver vz` stops there with
-  `ERROR: driver "vz" not found (searched PATH, then <directory>, where warden is installed)`
-  and a `To fix:` line, and exits 1; `warden driver list` shows `vz` as
-  `not found`, and `warden image list` and `warden image verify` with no
-  `--driver` pass it over
+  ([Building from source](#building-from-source)). There is none for Linux,
+  Windows or an Intel Mac: `--driver vz` stops there with an error and exits 1.
+  Where it is not installed, `warden driver list` shows `vz` as `not found`, and
+  `warden image list` and `warden image verify` with no `--driver` pass it over
 - `warden-driver-vz` must be codesigned with the
   `com.apple.security.virtualization` entitlement. `make build` signs it,
   ad hoc unless `CODESIGN_IDENTITY` names a certificate, and prints
@@ -68,10 +65,32 @@ prepares is still named `macos`.
 is preceded on standard error by the line `[warden] driver vz: <message>`;
 warden's `ERROR:` and `To fix:` lines follow.
 
+## Installing the driver
+
+It needs neither Go nor Xcode. Install it as yourself, without `sudo`, before
+[`sudo warden image prepare`](#first-time-vz-setup): under `sudo`, `warden` downloads
+nothing, and finds the drivers of the user who ran `sudo`.
+
+```sh
+warden driver install vz
+warden driver list               # vz: installed
+```
+
+It comes from [BuildWarden's driver
+registry](https://buildwarden.github.io/buildwarden/guide/configuration.html#driver-registries).
+v0.7.0-dev.10 knows no registry, so name it in the command:
+
+```sh
+WARDEN_REGISTRIES=https://buildwarden.github.io/buildwarden-registry warden driver install vz
+```
+
+A `warden` later than that one also downloads the driver by itself when a build needs
+it and it is not installed; the image still has to be prepared first. An older one
+has no `warden driver install`: take the driver from a release, as below.
+
 ## From a release
 
-It needs `warden` v0.7.0-dev.9 or later, and neither Go nor Xcode. Take the
-driver from this repository's
+By hand, with `warden` v0.7.0-dev.9 or later, take the driver from this repository's
 [releases](https://github.com/buildwarden/buildwarden-driver-vz/releases), not
 from `warden`'s, and its registry entry, which has its digest:
 
@@ -86,7 +105,8 @@ grep "sha256:$(shasum -a 256 warden-driver-vz-darwin-arm64 | cut -d' ' -f1)\"" r
 The last line prints the entry's `location` when the file has the digest there,
 and nothing when it has not. The digest shows that the file is the one
 released, not who made it. Then save the file as `warden-driver-vz` beside
-`warden`, or in a directory on `PATH`:
+`warden`, or in a directory on `PATH`. `warden` looks on `PATH` first, then among
+the drivers it installed, then beside itself:
 
 ```sh
 chmod +x warden-driver-vz-darwin-arm64
@@ -97,18 +117,8 @@ warden driver list               # vz: this file
 Then prepare the macOS image once ([First-Time Setup](#first-time-setup)).
 
 The file is signed with the virtualization entitlement and not notarized by
-Apple. A Mac refuses to run it when a browser downloaded it; one that `curl`
-downloaded runs.
-
-**The old copy.** A `warden` built from source in
-[buildwarden/buildwarden](https://github.com/buildwarden/buildwarden) has
-another `warden-driver-vz` beside it: an old copy of this driver, which is
-frozen and whose relay is a process on the Mac, not a VM. The two files have the
-same name, so the commands above put this driver in the old one's place, and a
-directory on `PATH` goes before the one `warden` is in. `warden driver list`
-shows the file that runs, and what that file's `describe` prints tells which it
-is: this driver's `bug_url` is in `buildwarden-driver-vz`, and a released one
-has the release's `version`.
+Apple. A Mac refuses to run it when a browser downloaded it; one that `curl` or
+`warden` downloaded runs.
 
 ## Building from source
 
@@ -156,10 +166,14 @@ does not fail the build. To sign by hand:
 
 ## First-time VZ Setup
 
-After building from source on macOS Apple Silicon (with a driver
-[from a release](#from-a-release), only the second command, as
-`sudo "$(command -v warden)" image prepare --driver vz`: `sudo` may not search
-the directory `warden` is in):
+Prepare the macOS image once, with the driver
+[installed](#installing-the-driver):
+
+```sh
+sudo "$(command -v warden)" image prepare --driver vz     # `sudo` may not search warden's directory
+```
+
+Or, building the driver from source on macOS Apple Silicon:
 
 ```sh
 make build                                     # Builds warden-driver-vz, signs it, and builds warden beside it

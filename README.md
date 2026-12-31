@@ -23,10 +23,13 @@ driver's command (`cmd/warden-driver-vz`), the driver (`internal/vz`), its
 image tooling (`tools/vz-image-prep`), the native proof of its build link
 (`tools/build-link`), two native checks' initramfs (`tools/relay-vm-size`) and
 its documents, [how it is released](docs/releasing.md) among them. `warden` finds
-`warden-driver-vz` on `PATH`, then beside itself.
+`warden-driver-vz` on `PATH`, then among the drivers it installed, then beside
+itself.
 
-Each [release](https://github.com/buildwarden/buildwarden-driver-vz/releases)
-has the driver as one signed file: [From a release](docs/guide.md#from-a-release).
+`warden driver install vz` installs it; `warden` v0.7.0-dev.10 must also be told
+the registry ([Installing the driver](docs/guide.md#installing-the-driver)). Each
+[release](https://github.com/buildwarden/buildwarden-driver-vz/releases)
+has it as one signed file.
 To build and run it from this repository, with Go 1.26 and the Xcode Command Line Tools
 (`xcode-select --install`), on an Apple Silicon Mac:
 

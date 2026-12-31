@@ -47,8 +47,7 @@ in the moved code that name a path this repository does not have, such as
 the kit of buildwarden's module: `driver`, `driver/buildlink`,
 `driver/drivercmd`, `driver/linuxguest`, `driver/relaysource`,
 `driver/relayvm`, `driver/resolvers`, `driver/winguest`, `ledger` and
-`relaycfg` (a test in `cmd/warden-driver-vz` checks). buildwarden keeps a
-frozen copy of the driver until its removal; changes are made here.
+`relaycfg` (a test in `cmd/warden-driver-vz` checks).
 
 ## Tests
 
@@ -78,10 +77,12 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
 2. A build: `dist/warden build --driver vz` of a script that fetches over
    HTTPS runs to its end, `warden inspect` verifies its ledger, and
    `driver.json` names the driver, its digest and `found: beside-warden`.
-3. Image prepare, the one case that needs `sudo`, with case 13's two
+   `dist/warden image list` shows the image it used as `active`, and `dist/warden
+   image verify --driver vz` passes.
+3. Image prepare, the one case that needs `sudo`, with case 11's two
    directories: `sudo env PATH="<the driver's>:/usr/bin:/bin:/usr/sbin:/sbin"
    <warden's>/warden image prepare --driver vz` refreshes the active image in
-   place, and a build from it as in case 13 passes with `prepared by warden
+   place, and a build from it as in case 11 passes with `prepared by warden
    dev` and prints the digest of `internal/vz/guestfiles/warden-io-darwin`. A
    session that cannot run `sudo` runs every other case first, leaves the two
    directories and gives the step back with that command, for Jeff to run in
@@ -99,17 +100,11 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
    suite of the kit pin does not write yet. Until the pin has DRV-92, run it from a
    checkout of buildwarden that has: `make driver-conformance DRIVER=<this
    worktree>/dist/warden-driver-vz`, there. After that, `make driver-conformance` here.
-6. Comparison: `doctor`, `image list`, `image verify` and case 2's output
-   against buildwarden's `make build` at the pin on the same Mac (its warden
-   and its copy of the driver): they differ only in paths, build IDs,
-   digests, the bug address and the relay: the download line, its version and
-   console in `relay.log`, and loopback resolvers, which this driver leaves
-   out.
-7. The build link: `make build-link`, which needs no `sudo` and no other
+6. The build link: `make build-link`, which needs no `sudo` and no other
    macOS VM running, exits 0: no line fails and every case ran, a
    `relay-side` line being neither (the guide's "The build link", DRV-83).
    Its evidence directory, which it names last, is the step's.
-8. The relay's release: a default build twice, with no relay in the cache
+7. The relay's release: a default build twice, with no relay in the cache
    (`~/Library/Caches/warden/relay`; the images are elsewhere, in
    `~/.cache/warden/images`) before the first: the first says `Downloading
    relay`, the second does not; `warden inspect` passes, and `relay.log` has
@@ -125,19 +120,15 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
    with `(it was reset and booted again)`; its `relay.log` has two `] Run /init
    as init process` lines. A third would be a boot the stop came too late for,
    and is recorded.
-9. Throughput: one script that fetches one fixed payload over 8 HTTPS
-   connections at once, run by this driver and by buildwarden's copy of it at
-   the pin (case 6's), five times each. The medians are in the evidence; this
-   driver's more than 1.5 times the copy's fails.
-10. `[vm] upstream_allow` listing the Mac's LAN address: a listener there is
+8. `[vm] upstream_allow` listing the Mac's LAN address: a listener there is
     reached and recorded; without it, the relay's `502`.
-11. macOS's Local Network privacy: a build started from a launchd agent
+9. macOS's Local Network privacy: a build started from a launchd agent
     passes where the agent was given the permission; else it passes or ends
     with the Local Network error (the guide's "The relay"). Any other end
     fails.
-12. The relay VM's size, as its kernel logs it. A build's `relay.log` mostly
+10. The relay VM's size, as its kernel logs it. A build's `relay.log` mostly
     lacks those lines (the guide's "The relay"), so `make relay-vm-size
-    RELAY=<case 8's local copy of the release>` makes another copy,
+    RELAY=<case 7's local copy of the release>` makes another copy,
     `dist/relay-vm-size/release`, whose VM prints its kernel's whole log and
     powers off. A build with it as `relay_source` ends with `the relay VM
     stopped before its relay started (it powered off)`, and its `relay.log`
@@ -149,7 +140,7 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
     passes. `relay_memory_mb = 256` and a `relay_cpus` above
     what Virtualization.framework allows are each refused with no VM started,
     and `relay_cpus = 0` by `doctor`.
-13. One file, without `sudo`:
+11. One file, without `sudo`:
     - After `make build`, copy the driver into an empty directory and `warden`
       into another, neither with a source tree above it. With `PATH` the
       driver's directory and `/usr/bin:/bin:/usr/sbin:/sbin`, so no `go`:
@@ -179,7 +170,7 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
       `internal/vz/image.go`, written over the file so that its mode stays:
       ``sed -n '/^const wardenBootScript = `/,/^`$/p' internal/vz/image.go | sed
       -e '1s/^[^`]*`//' -e '$d' > <the Data volume>/usr/local/bin/warden-boot``.
-14. A release's file, without `sudo`, when the pull request has the label
+12. A release's file, without `sudo`, when the pull request has the label
     `release`: the artifact `release` of the dry run at the pushed head,
     downloaded as [`docs/releasing.md`](docs/releasing.md), "A dry run", says,
     its execute permission restored there. GitHub's Mac made it and started no
@@ -193,14 +184,14 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
       -show-build` shows `minos 13.0`, and `LC_ALL=C grep -acF /Users/` finds 0
       lines of it: it does not hold the builder's paths.
     - Copied alone into an empty directory as `warden-driver-vz`, with case
-      13's `PATH`: `doctor` ends with `ok`, and a build passes, with `warden
+      11's `PATH`: `doctor` ends with `ok`, and a build passes, with `warden
       inspect`, its `driver.json` naming that copy and its digest.
 
-15. The relay's certificate trusted by macOS (the guide's "The relay's
+13. The relay's certificate trusted by macOS (the guide's "The relay's
     certificate in the macOS guest"), without `sudo` and unattended. Take the
     prepared image's digest first, `shasum -a 256` of its `disk.img`:
     - In a build from the active image, and in one from a clone of it that has a
-      `warden-io` with the trust check put in as case 13 does, a script that first
+      `warden-io` with the trust check put in as case 11 does, a script that first
       unsets every variable that names a certificate file reaches an HTTPS server
       through macOS's own trust: `nscurl https://example.com/` prints the page, and
       `go get rsc.io/quote@v1.5.2` (Go's archive fetched by `curl` from go.dev)
