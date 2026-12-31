@@ -115,11 +115,12 @@ build-link:
 	@exit 2
 endif
 
-# For macos-vz's case 12 (AGENTS.md): in dist/relay-vm-size/release, a copy of
-# the relay release in the directory RELAY whose arm64 VM only prints its
-# kernel's log, which states the VM's memory and CPUs, and powers off. For its
-# case 8, relay-vm-reset makes one in dist/relay-vm-reset/release whose VM
-# only resets itself.
+# For macos-vz's case "The relay VM's size" (AGENTS.md): in
+# dist/relay-vm-size/release, a copy of the relay release in the directory RELAY
+# whose arm64 VM only prints its kernel's log, which states the VM's memory and
+# CPUs, and powers off. For its case "The relay's release", relay-vm-reset makes
+# one in dist/relay-vm-reset/release whose VM only resets itself. The cases are
+# named by title, as their numbers change when one is added or removed.
 relay-vm-reset: RESET := -ldflags "-X main.reset=yes"
 relay-vm-size relay-vm-reset:
 	@test -f "$(RELAY)/linux-vm_arm64_initramfs" || \
