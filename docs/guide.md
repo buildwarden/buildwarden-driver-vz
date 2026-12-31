@@ -45,7 +45,7 @@ prepares is still named `macos`.
   with `To fix: sign it: codesign --sign - --entitlements entitlements.plist <the driver's path> (make build does this)`
 - A `warden-driver-vz` built without cgo is refused:
   `ERROR: this warden-driver-vz was built without cgo, so it cannot run vz builds`,
-  with `To fix: build it from source on this Mac (xcode-select --install, then make build), or use --driver container or --driver qemu`
+  with `To fix: build it from source on this Mac (xcode-select --install, then make build), or, for a Linux guest, use --driver qemu, finch, podman or docker`
 - A `warden-driver-vz` built without its guest files, as a plain `go build`
   makes it, is refused by every build, `doctor` and `image prepare`:
   `ERROR: this warden-driver-vz was built without its guest files`, with

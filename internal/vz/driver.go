@@ -411,15 +411,24 @@ func checkSignature() error {
 // build compiled the bindings, as a pure function so every row is testable
 // on any host. A build without the bindings is refused even on darwin/arm64,
 // where its stub would otherwise hand a build a nil VM and no error.
+//
+// The fix names only drivers that exist for the host: finch, podman and docker
+// for Linux, Windows and every Mac; qemu for Linux and an Apple Silicon Mac,
+// not for Windows or an Intel Mac. None of them runs a macOS guest, so the fix
+// says which guest they are for.
 func platformError(goos, goarch string, bindings bool) error {
 	if goos != "darwin" || goarch != "arm64" {
-		return driver.Fixable("use --driver qemu or --driver container on this host",
+		others := "finch, podman or docker"
+		if goos == "linux" {
+			others = "qemu, finch, podman or docker"
+		}
+		return driver.Fixable("for a Linux guest, use --driver "+others+" on this host",
 			"vz driver requires macOS on Apple Silicon (got %s/%s)", goos, goarch)
 	}
 	if !bindings {
 		return driver.Fixable("build it from source on this Mac "+
 			"(xcode-select --install, then make build), "+
-			"or use --driver container or --driver qemu",
+			"or, for a Linux guest, use --driver qemu, finch, podman or docker",
 			"this warden-driver-vz was built without cgo, so it cannot run vz builds")
 	}
 	return nil

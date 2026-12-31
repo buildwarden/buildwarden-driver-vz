@@ -11,14 +11,18 @@ import (
 )
 
 // A build without the bindings must never pass the platform check, and each
-// refusal must name its fix (UX-04).
+// refusal must name its fix (UX-04). The fixes named the driver container until
+// warden came to refuse that name; they now name the drivers in its place, and
+// qemu only on a host that has it, so each still names one the user can run.
 func TestPlatformError(t *testing.T) {
 	const (
-		otherFix = "use --driver qemu or --driver container on this host"
-		noCgo    = "this warden-driver-vz was built without cgo, so it cannot run vz builds"
-		noCgoFix = "build it from source on this Mac " +
+		linuxFix = "for a Linux guest, use --driver qemu, finch, podman or docker on this host"
+		// No qemu driver exists for Windows or an Intel Mac.
+		noQEMUFix = "for a Linux guest, use --driver finch, podman or docker on this host"
+		noCgo     = "this warden-driver-vz was built without cgo, so it cannot run vz builds"
+		noCgoFix  = "build it from source on this Mac " +
 			"(xcode-select --install, then make build), " +
-			"or use --driver container or --driver qemu"
+			"or, for a Linux guest, use --driver qemu, finch, podman or docker"
 	)
 	other := func(target string) string {
 		return "vz driver requires macOS on Apple Silicon (got " + target + ")"
@@ -29,10 +33,10 @@ func TestPlatformError(t *testing.T) {
 		wantMsg      string
 		wantFix      string
 	}{
-		{"linux", "amd64", false, other("linux/amd64"), otherFix},
-		{"linux", "arm64", false, other("linux/arm64"), otherFix},
-		{"windows", "amd64", false, other("windows/amd64"), otherFix},
-		{"darwin", "amd64", false, other("darwin/amd64"), otherFix},
+		{"linux", "amd64", false, other("linux/amd64"), linuxFix},
+		{"linux", "arm64", false, other("linux/arm64"), linuxFix},
+		{"windows", "amd64", false, other("windows/amd64"), noQEMUFix},
+		{"darwin", "amd64", false, other("darwin/amd64"), noQEMUFix},
 		{"darwin", "arm64", false, noCgo, noCgoFix},
 		{"darwin", "arm64", true, "", ""},
 	} {
