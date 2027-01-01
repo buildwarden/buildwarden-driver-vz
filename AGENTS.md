@@ -95,11 +95,9 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
    Virtualization.framework VM process of the build and no `warden-vz-<id>-*`
    is left (`ps -A -ww -o pid,ppid,lstart,args`), and no disk image of the
    build is attached (`hdiutil info`).
-5. The suite, both tiers, the flags used recorded. The driver needs the relay's
-   certificate in the output directory (DRV-92 of the driver contract), which the
-   suite of the kit pin does not write yet. Until the pin has DRV-92, run it from a
-   checkout of buildwarden that has: `make driver-conformance DRIVER=<this
-   worktree>/dist/warden-driver-vz`, there. After that, `make driver-conformance` here.
+5. The suite, both tiers, the flags used recorded: `make driver-conformance`. The
+   driver needs the relay's certificate in the output directory (DRV-92 of the driver
+   contract), which the suite writes from buildwarden v0.7.0-dev.11 on.
 6. The build link: `make build-link`, which needs no `sudo` and no other
    macOS VM running, exits 0: no line fails and every case ran, a
    `relay-side` line being neither (the guide's "The build link", DRV-83).
@@ -190,8 +188,8 @@ no other `warden-driver-vz` on `PATH` and an image prepared in
 13. The relay's certificate trusted by macOS (the guide's "The relay's
     certificate in the macOS guest"), without `sudo` and unattended. Take the
     prepared image's digest first, `shasum -a 256` of its `disk.img`:
-    - In a build from the active image, and in one from a clone of it that has a
-      `warden-io` with the trust check put in as case 11 does, a script that first
+    - In a build from the active image, and in one from a clone of it with this tree's
+      `warden-io-darwin`, which has the trust check, put in as case 11 does, a script that first
       unsets every variable that names a certificate file reaches an HTTPS server
       through macOS's own trust: `nscurl https://example.com/` prints the page, and
       `go get rsc.io/quote@v1.5.2` (Go's archive fetched by `curl` from go.dev)

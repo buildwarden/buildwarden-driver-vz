@@ -67,7 +67,9 @@ func TestImportsStayInsideTheKit(t *testing.T) {
 }
 
 // lookups are the kit's searches for guest files beside the program and in a
-// source tree, which serve buildwarden's frozen copies, by package.
+// source tree, by package. The kit at v0.7.0-dev.11 has relayvm's and
+// relaysource's no more; they stay listed, so that a pin that has them, older or
+// newer, gives the driver neither.
 var lookups = map[string][]string{
 	"driver":             {"GuestBinary", "ModuleRoot", "SetModuleRootForTests"},
 	"driver/linuxguest":  {"Seed"},

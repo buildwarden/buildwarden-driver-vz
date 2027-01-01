@@ -135,8 +135,8 @@ func (d *Driver) Run(ctx context.Context, req *driver.BuildRequest, start *drive
 		kept = []string{workDir}
 	}
 
-	// macOS guests run a shell script: warden dropped the Containerfile
-	// before it staged this one.
+	// macOS guests run a shell script: warden gives this driver no
+	// Containerfile.
 	env, err := describeBuild(d.cache().LayerCache(), diskImage, req.BuildScript)
 	if err != nil {
 		return kept, fmt.Errorf("describing build environment: %w", err)

@@ -180,7 +180,7 @@ jobs:
           grep "sha256:\$(shasum -a 256 $file | cut -d' ' -f1)\"" $entry
           \`\`\`
 
-          The last line prints the entry's \`location\` when the file has the digest there, and nothing when it has not. Then \`chmod +x\` the file and save it as \`warden-driver-vz\` beside \`warden\`, in place of the old copy that a \`warden\` built from source has there. [The guide]($REPO/blob/v$VERSION/docs/guide.md#from-a-release) has the rest.
+          The last line prints the entry's \`location\` when the file has the digest there, and nothing when it has not. Then \`chmod +x\` the file and save it as \`warden-driver-vz\` beside \`warden\` or in a directory on \`PATH\`. [The guide]($REPO/blob/v$VERSION/docs/guide.md#from-a-release) has the rest.
 
           \`$entry\` is the file's entry for a driver registry. \`third-party-licenses.txt\` has the licences of what is inside the driver.
           END

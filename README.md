@@ -26,8 +26,9 @@ its documents, [how it is released](docs/releasing.md) among them. `warden` find
 `warden-driver-vz` on `PATH`, then among the drivers it installed, then beside
 itself.
 
-`warden driver install vz` installs it; `warden` v0.7.0-dev.10 must also be told
-the registry ([Installing the driver](docs/guide.md#installing-the-driver)). Each
+`warden driver install vz` installs it, with `warden` v0.7.0-dev.11 or later;
+v0.7.0-dev.10 must also be told the registry
+([Installing the driver](docs/guide.md#installing-the-driver)). Each
 [release](https://github.com/buildwarden/buildwarden-driver-vz/releases)
 has it as one signed file.
 To build and run it from this repository, with Go 1.26 and the Xcode Command Line Tools
