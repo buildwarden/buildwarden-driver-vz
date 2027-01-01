@@ -78,15 +78,16 @@ warden driver list               # vz: installed
 
 It comes from [BuildWarden's driver
 registry](https://buildwarden.github.io/buildwarden/guide/configuration.html#driver-registries).
-v0.7.0-dev.10 knows no registry, so name it in the command:
+`warden` v0.7.0-dev.11 and later know it. v0.7.0-dev.10 knows no registry, so name
+it in the command:
 
 ```sh
 WARDEN_REGISTRIES=https://buildwarden.github.io/buildwarden-registry warden driver install vz
 ```
 
-A `warden` later than that one also downloads the driver by itself when a build needs
-it and it is not installed; the image still has to be prepared first. An older one
-has no `warden driver install`: take the driver from a release, as below.
+v0.7.0-dev.11 and later also download the driver by themselves when a build needs it
+and it is not installed; the image still has to be prepared first. One older than
+v0.7.0-dev.10 has no `warden driver install`: take the driver from a release, as below.
 
 ## From a release
 
@@ -95,7 +96,7 @@ By hand, with `warden` v0.7.0-dev.9 or later, take the driver from this reposito
 from `warden`'s, and its registry entry, which has its digest:
 
 ```sh
-version=v1.0.0-dev.1
+version=v1.0.0-dev.2
 base=https://github.com/buildwarden/buildwarden-driver-vz/releases/download/$version
 curl -fLO $base/warden-driver-vz-darwin-arm64
 curl -fLO $base/registry-entry-vz-darwin-arm64.json
@@ -369,6 +370,11 @@ depends on the release, `relay_memory_mb`'s least value among it, is checked by
 the build. To use a release with no network, download its files into a
 directory and name it as `relay_source`.
 
+A release of BuildWarden's relay older than `1.0.0-dev.1` is refused, before any VM
+starts: its manifest names a mode, `host`, that a relay's release no longer has. The
+error says that the file `is not a relay release's manifest, version 1`. Name a newer
+release, or remove `relay_source`.
+
 The files are copied into the build's work directory before they are checked,
 and the relay VM boots the copies.
 
@@ -476,6 +482,10 @@ What follows from it:
   open when the build ends, which `warden inspect` reports as unclosed.
 - **Some of Apple's own hosts still refuse**, `www.apple.com` by `nscurl` for one:
   for these Apple's networking accepts Apple's certificates only.
+- **An image that this driver prepared needs a driver of 1.0.0-dev.2 or later.** Its
+  `warden-io` stops a build in which macOS does not trust the certificate, and driver
+  1.0.0-dev.1 does not make it trusted. An image that 1.0.0-dev.1 prepared works with
+  this driver.
 - An image with trust settings of its own loses them in the build, and the driver
   says so. The relay ends every HTTPS connection, so no other root serves one.
 

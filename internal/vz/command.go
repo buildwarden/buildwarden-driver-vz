@@ -38,6 +38,8 @@ const guest = "vm:darwin/arm64"
 // tools the driver runs.
 func Command() *drivercmd.Driver {
 	return &drivercmd.Driver{
+		// Containerfile is no longer in the contract (DRV-20), but warden
+		// v0.7.0-dev.9, which docs/guide.md allows, refuses a describe without it.
 		Describe: drivercmd.Describe{Name: "vz", Version: Version,
 			Vendor: "buildwarden", BugURL: BugURL, Guests: []string{guest},
 			Capabilities: drivercmd.Capabilities{Keep: "stopped",
