@@ -3,9 +3,9 @@ name: release
 # A release of the driver (docs/releasing.md): a pushed tag builds and signs the
 # driver's file on a Mac, checks that exact file, the driver contract's static
 # tier included, makes its registry entry from the file's own describe, and
-# publishes it. vX.Y.Z-dev.N and vX.Y.Z-rc.N, on program/componentization, are
-# pre-releases; vX.Y.Z, on main, is a release; any other tag fails before
-# anything is built. Anyone with write access can push a pre-release's tag, and
+# publishes it. vX.Y.Z-dev.N and vX.Y.Z-rc.N are pre-releases and vX.Y.Z is a
+# release, all of a commit on main; any other tag fails before anything is
+# built. Anyone with write access can push a pre-release's tag, and
 # so publish one; the repository's tag rules reserve vX.Y.Z.
 #
 # On a pull request labelled `release` it is a dry run: everything but the

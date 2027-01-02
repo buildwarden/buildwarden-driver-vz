@@ -7,7 +7,7 @@ Mac, signs it, checks it and publishes it. Push one tag at a time.
 
 | Tag | On | Published as | Who can push it |
 |---|---|---|---|
-| `vX.Y.Z-dev.N`, `vX.Y.Z-rc.N`, N from 1 | `program/componentization` | a GitHub pre-release, never marked latest | anyone with write access to this repository |
+| `vX.Y.Z-dev.N`, `vX.Y.Z-rc.N`, N from 1 | `main` | a GitHub pre-release, never marked latest | anyone with write access to this repository |
 | `vX.Y.Z` | `main` | a release | only whom the repository's rule `release tags reserved` lets by: an admin of the organization, and the one GitHub app it names |
 
 These are the relay's rules too. A second rule, `tags immutable`, lets nobody
@@ -55,11 +55,12 @@ a new version.
 
 ## Tagging
 
-Tag a commit of the branch whose `ci` passed, and push the tag, alone:
+Tag a commit of `main` whose `ci` passed, with an annotated tag, and push the tag,
+alone:
 
 ```sh
-git tag v1.0.0-dev.2 <commit>
-git push origin v1.0.0-dev.2
+git tag -a -m <tag> <tag> <commit>
+git push origin <tag>
 ```
 
 ## A dry run
